@@ -2010,7 +2010,9 @@ function openRecReportViewer(fullSubmissionId, reportType) {
     if (chunkElements.length > 0) {
       chunkElements.forEach(el => {
         const displayEl = el.charAt(0).toUpperCase() + el.slice(1).toLowerCase();
-        resultHeaderHtml += '<th data-element="' + escHtml(el) + '" style="border:1px solid #000;padding:4px 8px;text-align:center;font-weight:700;font-size:13.5px;width:' + elemColWidth + ';">' + escHtml(displayEl) + ' (' + escHtml(reportUnit) + ')</th>';
+        var elUpper = el.toUpperCase();
+        var elemStar = (elUpper === 'AU' || elUpper === 'CU' || elUpper === 'AG') ? '' : '*';
+        resultHeaderHtml += '<th data-element="' + escHtml(el) + '" style="border:1px solid #000;padding:4px 8px;text-align:center;font-weight:700;font-size:13.5px;width:' + elemColWidth + ';">' + escHtml(displayEl) + elemStar + ' (' + escHtml(reportUnit) + ')</th>';
       });
     } else {
       resultHeaderHtml += '<th data-element="result" style="border:1px solid #000;padding:4px 8px;text-align:center;font-weight:700;font-size:13.5px;width:50%;">Result (' + escHtml(reportUnit) + ')</th>';
@@ -2088,6 +2090,7 @@ function openRecReportViewer(fullSubmissionId, reportType) {
       disclaimerDiv.innerHTML =
         '<h5 style="font-weight:700;font-size:13.5px;margin-bottom:12px;padding-left:16px;">Disclaimer / Terms of Test Report</h5>' +
         '<ul style="list-style:none;padding:0 16px;margin:0;">' +
+          '<li style="position:relative;padding-left:18px;margin-bottom:4px;font-size:12.5px;line-height:1.35;">• * Indicate that these elements fall outside the scope of PNAC accreditation for the respective sample.</li>' +
           '<li style="position:relative;padding-left:18px;margin-bottom:4px;font-size:12.5px;line-height:1.35;">• This report is based solely on the specific sample(s) submitted by the customer. It must not be reproduced in part without prior written consent.</li>' +
           '<li style="position:relative;padding-left:18px;margin-bottom:4px;font-size:12.5px;line-height:1.35;">• Sampling was not carried out by GARL. Therefore, the laboratory does not accept responsibility for whether the submitted sample(s) accurately represent any larger batch, stock, or full production lot.</li>' +
           '<li style="position:relative;padding-left:18px;margin-bottom:4px;font-size:12.5px;line-height:1.35;">• The customer is fully responsible for the ethical and appropriate use of the test results. The laboratory shall not be held liable for any claims or consequences arising from the use or interpretation of the data by the customer or third parties.</li>' +
