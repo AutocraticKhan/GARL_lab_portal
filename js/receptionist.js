@@ -1957,10 +1957,10 @@ function openRecReportViewer(fullSubmissionId, reportType) {
 
     // Right Logo
     const rightLogo = document.createElement('div');
-    rightLogo.style.cssText = 'width:112px;display:flex;flex-direction:column;align-items:center;justify-content:center;';
+    rightLogo.style.cssText = 'width:120px;height:120px;display:flex;flex-direction:column;align-items:center;justify-content:center;';
     const certImg = document.createElement('img');
     certImg.src = reportType === 'qscert' ? '../logo/qscert.png' : '../logo/PNAC.png';
-    certImg.style.cssText = 'max-width:100px;max-height:80px;object-fit:contain;';
+    certImg.style.cssText = 'max-width:110px;max-height:100px;object-fit:contain;';
     certImg.alt = reportType === 'qscert' ? 'QSCert Logo' : 'PNAC Logo';
     rightLogo.appendChild(certImg);
     headerDiv.appendChild(rightLogo);
