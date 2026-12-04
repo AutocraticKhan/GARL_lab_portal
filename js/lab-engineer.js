@@ -252,6 +252,9 @@ function wireEngEvents() {
   // Assigned samples search
   document.getElementById('assigned-search').addEventListener('input', debounce(renderAssignedSamples, 250));
 
+  // Completed reports search
+  document.getElementById('completed-search').addEventListener('input', debounce(renderCompletedReports, 250));
+
   // ── Analyst progress report filters ──
   ['progress-from', 'progress-to'].forEach(id => {
     const el = document.getElementById(id);
@@ -374,13 +377,25 @@ function renderAssignedSamples() {
 
 // ── Completed Reports (Grouped by Submission) ─────────────────
 function renderCompletedReports() {
+  const query = (document.getElementById('completed-search').value || '').toLowerCase();
   const tbody = document.getElementById('completed-tbody');
-  const submissions = getSubmissionsForLab(engSession.lab_id)
+
+  let submissions = getSubmissionsForLab(engSession.lab_id)
     .filter(sub => sub.samples.length > 0 && sub.samples.every(isSampleDone))
     .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
 
+  if (query) {
+    submissions = submissions.filter(sub =>
+      sub.submissionId?.toLowerCase().includes(query) ||
+      sub.customer_name?.toLowerCase().includes(query) ||
+      sub.test_name?.toLowerCase().includes(query) ||
+      sub.firstSampleId?.toLowerCase().includes(query) ||
+      sub.lastSampleId?.toLowerCase().includes(query)
+    );
+  }
+
   if (!submissions.length) {
-    tbody.innerHTML = '<tr><td colspan="8"><div class="empty-state"><div class="empty-icon">📄</div><p>No completed submissions yet</p></div></td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8"><div class="empty-state"><div class="empty-icon">📄</div><p>No completed submissions' + (query ? ' matching your search' : ' yet') + '</p></div></td></tr>';
     return;
   }
 
