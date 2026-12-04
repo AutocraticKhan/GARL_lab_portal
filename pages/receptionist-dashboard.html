@@ -695,7 +695,12 @@
                   </div>
                 </div>
 
-                <legend style="margin-top:var(--sp-4);">Generated Samples <span id="pendingSampleCount" style="font-size:0.75rem;font-weight:400;color:var(--txt-muted);"></span></legend>
+                <legend style="margin-top:var(--sp-4);display:flex;align-items:center;gap:8px;">
+                  Generated Samples <span id="pendingSampleCount" style="font-size:0.75rem;font-weight:400;color:var(--txt-muted);"></span>
+                  <button type="button" id="rec-customer-id-btn" class="btn btn-secondary btn-sm" disabled style="margin-left:auto;">
+                    🏷️ Customer ID per Sample
+                  </button>
+                </legend>
                 <div class="samples-table-wrap" style="overflow:visible;">
                   <table>
                     <thead>
@@ -908,6 +913,19 @@
       <button class="modal-close" id="close-rec-sample-panel">✕</button>
     </div>
     <div class="side-panel-body" id="rec-panel-body">
+      <!-- Populated by JS -->
+    </div>
+  </div>
+</div>
+
+<!-- ── SIDE PANEL: Per-sample Customer ID (reception) ───────── -->
+<div class="side-panel-overlay" id="rec-customer-id-panel-overlay">
+  <div class="side-panel" style="max-width:820px;width:96%;">
+    <div class="side-panel-header">
+      <div class="side-panel-title" id="rec-customer-id-panel-title">Customer ID per Sample</div>
+      <button class="modal-close" id="close-rec-customer-id-panel">✕</button>
+    </div>
+    <div class="side-panel-body" id="rec-customer-id-panel-body" style="padding:0;">
       <!-- Populated by JS -->
     </div>
   </div>

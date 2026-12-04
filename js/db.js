@@ -417,6 +417,7 @@ function buildSampleForSubmissionRow(data) {
     customer_name: data.customer_name || '',
     customer_contact: data.customer_contact || '',
     customer_address: data.customer_address || '',
+    customer_id: data.customer_id || '',
     external_sample_id: data.external_sample_id || '',
     cnic: data.cnic || '',
     sample_location: data.sample_location || '',

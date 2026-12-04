@@ -26,6 +26,30 @@ let activeReportHiddenKey = null; // "<fullSubmissionId>::<reportType>"
 let activeReportPages     = null; // live (non-print) report container
 let activeReportFooter    = null; // live footer element holding the hidden count
 
+// Whether the Customer ID column is included in the PNAC/QSCert report.
+// Scoped per submission + report type, persisted to localStorage.
+let activeReportIncludeCustomerId = false;
+const REPORT_CUSTOMER_ID_STORAGE_KEY = 'garl_report_include_customer_id';
+
+function loadReportIncludeCustomerId(fullSubmissionId, reportType) {
+  if (!fullSubmissionId || !reportType) return false;
+  try {
+    const map = JSON.parse(localStorage.getItem(REPORT_CUSTOMER_ID_STORAGE_KEY)) || {};
+    const key = fullSubmissionId + '::' + reportType;
+    return !!map[key];
+  } catch (e) { return false; }
+}
+
+function saveReportIncludeCustomerId(fullSubmissionId, reportType, include) {
+  if (!fullSubmissionId || !reportType) return;
+  try {
+    const map = JSON.parse(localStorage.getItem(REPORT_CUSTOMER_ID_STORAGE_KEY)) || {};
+    const key = fullSubmissionId + '::' + reportType;
+    if (include) map[key] = true; else delete map[key];
+    localStorage.setItem(REPORT_CUSTOMER_ID_STORAGE_KEY, JSON.stringify(map));
+  } catch (e) { /* storage unavailable — toggle state won't persist */ }
+}
+
 function loadHiddenSampleMap() {
   try {
     return JSON.parse(localStorage.getItem(HIDDEN_SAMPLES_STORAGE_KEY)) || {};
@@ -2004,6 +2028,18 @@ function openReportForm(submissionId, reportType) {
   const savedHiddenIds = getHiddenSamplesFor(activeReportHiddenKey)
     .filter(id => sortedSamples.some(s => (s.id || s.sampleId) === id));
 
+  // Restore customer ID column toggle preference for this submission/report type
+  activeReportIncludeCustomerId = loadReportIncludeCustomerId(activeFullSubmissionId, reportType);
+  const custIdToggle = document.getElementById('report-include-customer-id');
+  if (custIdToggle) {
+    custIdToggle.checked = activeReportIncludeCustomerId;
+    custIdToggle.onchange = function() {
+      activeReportIncludeCustomerId = this.checked;
+      saveReportIncludeCustomerId(activeFullSubmissionId, reportType, activeReportIncludeCustomerId);
+      applyReportCustomerIdColumn(activeReportIncludeCustomerId);
+    };
+  }
+
   // Build the report HTML
   const reportDiv = document.createElement('div');
   reportDiv.style.cssText = 'padding:16px 0;';
@@ -2119,7 +2155,8 @@ function openReportForm(submissionId, reportType) {
       '<thead><tr style="background:#f9fafb;">' +
       '<th class="no-print report-hide-cell" style="border:1px solid #000;padding:2px;text-align:center;font-weight:700;font-size:7px;line-height:1.2;" title="Hide this sample during print">Hide</th>' +
       '<th style="border:1px solid #000;padding:4px 8px;text-align:center;font-weight:700;font-size:13.5px;width:6%;">S. No.</th>' +
-      '<th style="border:1px solid #000;padding:4px 8px;text-align:center;font-weight:700;font-size:13.5px;white-space:nowrap;min-width:160px;">Sample ID</th>';
+      '<th style="border:1px solid #000;padding:4px 8px;text-align:center;font-weight:700;font-size:13.5px;white-space:nowrap;min-width:160px;">Sample ID</th>' +
+      '<th class="customer-id-col" style="border:1px solid #000;padding:4px 8px;text-align:center;font-weight:700;font-size:13.5px;white-space:nowrap;min-width:150px;' + (activeReportIncludeCustomerId ? '' : 'display:none;') + '">Customer ID</th>';
 
     // Add element columns (equal width for each) - use selected unit and proper capitalization
     if (chunkElements.length > 0) {
@@ -2176,6 +2213,13 @@ function openReportForm(submissionId, reportType) {
       tdId.style.cssText = 'border:1px solid #000;padding:4px 8px;text-align:center;font-size:13.5px;white-space:nowrap;';
       tdId.textContent = sampleIdLabel;
       tr.appendChild(tdId);
+
+      // Customer ID column (always present; shown/hidden via the toggle)
+      const tdCust = document.createElement('td');
+      tdCust.className = 'customer-id-col';
+      tdCust.style.cssText = 'border:1px solid #000;padding:4px 8px;text-align:center;font-size:13.5px;white-space:nowrap;' + (activeReportIncludeCustomerId ? '' : 'display:none;');
+      tdCust.textContent = (sample.customer_id || '—');
+      tr.appendChild(tdCust);
 
       // Element result input fields
       if (chunkElements.length > 0) {
@@ -2487,6 +2531,18 @@ function updateReportUnit(unit) {
       const displayEl = el.charAt(0).toUpperCase() + el.slice(1).toLowerCase();
       th.textContent = displayEl + ' (' + unit + ')';
     }
+  });
+}
+
+// ── Show / hide the Customer ID column across the live report and the
+//    print-source clone so both screen and print honour the toggle ──
+function applyReportCustomerIdColumn(include) {
+  const selector = '.customer-id-col';
+  document.querySelectorAll('#report-body ' + selector).forEach(function(cell) {
+    cell.style.display = include ? '' : 'none';
+  });
+  document.querySelectorAll('#report-print-source ' + selector).forEach(function(cell) {
+    cell.style.display = include ? '' : 'none';
   });
 }
 

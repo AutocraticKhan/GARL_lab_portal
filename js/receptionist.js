@@ -366,6 +366,10 @@ function renderPendingTable() {
 
   if (countEl) countEl.textContent = '— ' + pendingSamples.length + ' total';
 
+  // Enable/disable the per-sample customer ID button
+  const custBtn = document.getElementById('rec-customer-id-btn');
+  if (custBtn) custBtn.disabled = pendingSamples.length === 0;
+
   if (totalPages <= 1) {
     pagination.style.display = 'none';
   } else {
@@ -411,6 +415,58 @@ function removeDisplayRow(rowNum) {
   if (pendingPage > totalPages) pendingPage = totalPages;
   renderPendingTable();
 }
+
+// ── Per-sample Customer ID slide panel ─────────────────────────
+// Slides in from the right (same as the submission details panel) and
+// lets the receptionist enter a customer ID for each pending sample.
+function toggleRecCustomerIdPanel() {
+  const body = document.getElementById('rec-customer-id-panel-body');
+  const title = document.getElementById('rec-customer-id-panel-title');
+  if (!body || !title) return;
+
+  title.textContent = 'Customer ID per Sample — ' + pendingSamples.length + ' sample(s)';
+
+  if (pendingSamples.length === 0) {
+    body.innerHTML = '<div style="padding:var(--sp-6);color:var(--txt-muted);text-align:center;">No samples added yet.</div>';
+    openPanel('rec-customer-id-panel-overlay');
+    return;
+  }
+
+  const rowsHtml = pendingSamples.map(ps => {
+    const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return '<div style="display:flex;align-items:center;gap:var(--sp-3);padding:var(--sp-3) var(--sp-4);border-bottom:1px solid var(--clr-border, #e2e8f0);font-size:0.84rem;">' +
+      '<div style="flex:0.28;min-width:150px;font-weight:600;color:var(--clr-primary);font-family:monospace;font-size:0.78rem;">' + esc(ps.previewId) + '</div>' +
+      '<div style="flex:0.52;min-width:180px;">' +
+        '<input type="text" class="form-control" ' +
+        'data-row-num="' + ps.rowNum + '" ' +
+        'value="' + esc(ps.customer_id || '') + '" ' +
+        'placeholder="Enter customer ID…" ' +
+        'style="width:100%;" ' +
+        'onchange="recCustomerIdChanged(' + ps.rowNum + ', this.value)" />' +
+      '</div>' +
+      '<div style="flex:0.20;color:var(--txt-muted);font-size:0.72rem;">' + esc(ps.sampleType) + ' · ' + esc(ps.testName) + '</div>' +
+    '</div>';
+  }).join('');
+
+  body.innerHTML =
+    '<div style="padding:var(--sp-4);background:var(--clr-bg-3,#f1f5f9);border-bottom:1px solid var(--clr-border, #e2e8f0);font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--txt-secondary);display:flex;align-items:center;gap:var(--sp-2);">' +
+      '<span style="flex:0.28;">Sample ID</span>' +
+      '<span style="flex:0.52;">Customer ID</span>' +
+      '<span style="flex:0.20;">Type · Test</span>' +
+    '</div>' +
+    '<div style="padding:0 var(--sp-4) var(--sp-4);max-height:420px;overflow-y:auto;">' + rowsHtml + '</div>' +
+    '<div class="side-panel-footer" style="display:flex;justify-content:flex-end;gap:var(--sp-2);padding:var(--sp-4);border-top:1px solid var(--clr-border, #e2e8f0);background:var(--clr-surface,#fff);">' +
+      '<button type="button" class="btn btn-secondary" onclick="closePanel(\'rec-customer-id-panel-overlay\')">Done</button>' +
+    '</div>';
+
+  openPanel('rec-customer-id-panel-overlay');
+}
+
+// Called when a customer ID input changes — writes back into pendingSamples.
+window.recCustomerIdChanged = function(rowNum, value) {
+  const ps = pendingSamples.find(s => s.rowNum === rowNum);
+  if (ps) ps.customer_id = (value || '').trim();
+};
 
 // ── Bulk Add Handler ────────────────────────────────────────────
 function handleBulkAdd() {
@@ -458,6 +514,7 @@ function handleBulkAdd() {
       testId,
       testName,
       elements: [...elements],
+      customer_id: '',
     });
   }
 
@@ -582,6 +639,7 @@ async function handleSubmissionSubmit(e) {
         customer_name: customerName,
         customer_contact: customerContact,
         customer_address: combineAddressWithNote(customerAddress, customerNote),
+        customer_id: ps.customer_id || '',
         cnic: cnic,
         sample_location: sampleLocation,
         lab_id: labId,
@@ -713,6 +771,9 @@ function wireReceptionistEvents() {
     if (pendingPage < totalPages) { pendingPage++; renderPendingTable(); }
   });
 
+  // ── Per-sample Customer ID panel ─────────────────────────────
+  document.getElementById('rec-customer-id-btn').addEventListener('click', toggleRecCustomerIdPanel);
+
   // Initial pending table render
   renderPendingTable();
 
@@ -748,6 +809,12 @@ function wireReceptionistEvents() {
   document.getElementById('close-rec-sample-panel').addEventListener('click', () => closePanel('rec-sample-panel-overlay'));
   document.getElementById('rec-sample-panel-overlay').addEventListener('click', (e) => {
     if (e.target === document.getElementById('rec-sample-panel-overlay')) closePanel('rec-sample-panel-overlay');
+  });
+
+  // Customer ID panel close
+  document.getElementById('close-rec-customer-id-panel').addEventListener('click', () => closePanel('rec-customer-id-panel-overlay'));
+  document.getElementById('rec-customer-id-panel-overlay').addEventListener('click', (e) => {
+    if (e.target === document.getElementById('rec-customer-id-panel-overlay')) closePanel('rec-customer-id-panel-overlay');
   });
 
   // ── Lab Reports tab events ──
