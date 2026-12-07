@@ -19,6 +19,10 @@ let reportsPage = 1;
 const REPORTS_PER_PAGE = 10;
 let activeRecReport = null; // { fullSubmissionId, reportType, reportNo }
 
+// ── My Submissions Customer ID edit tracking ─────────────────────
+// Set of sample ids whose customer_id has been edited but not yet saved.
+let recSubDirty = new Set();
+
 // Max element columns per printed report page (A4 portrait width limit);
 // mirrors REPORT_ELEMENTS_PER_PAGE in lab-engineer.js.
 const REC_REPORT_ELEMENTS_PER_PAGE = 7;
@@ -467,6 +471,146 @@ window.recCustomerIdChanged = function(rowNum, value) {
   const ps = pendingSamples.find(s => s.rowNum === rowNum);
   if (ps) ps.customer_id = (value || '').trim();
 };
+
+// ── Helpers: My Submissions customer-ID editing ───────────────────
+
+function escSubCustId(s) {
+  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function getFilteredMySubmissionSamples(submissionId) {
+  let groups = getMySubmissionGroups();
+  if (submissionId) {
+    groups = groups.filter(g => g.submissionId === submissionId);
+  } else {
+    if (mySubFilter === 'review') {
+      groups = groups.filter(g => g.hasReturned);
+    }
+    if (mySubSearch) {
+      const q = mySubSearch.toLowerCase();
+      groups = groups.filter(g =>
+        (g.submissionId || '').toLowerCase().includes(q) ||
+        (g.customer_name || '').toLowerCase().includes(q) ||
+        (g.test_name || '').toLowerCase().includes(q) ||
+        g.samples.some(s => (s.sampleId || '').toLowerCase().includes(q))
+      );
+    }
+  }
+  const rows = [];
+  groups.forEach(g => {
+    (g.samples || []).forEach(s => {
+      rows.push({
+        id: s.id,
+        sampleId: s.sampleId || s.sampleNumber || '',
+        customer_id: s.customer_id || '',
+        sampleType: s.sample_type || s.sampleType || '',
+        test_name: s.test_name || s.test || '',
+        submissionId: g.submissionId,
+      });
+    });
+  });
+  return rows;
+}
+
+/** Open the shared slide-from-right panel to edit customer IDs for
+ *  already-submitted samples. Reuses #rec-customer-id-panel-overlay so it is
+ *  the exact same window that opens from the New Submission tab. */
+function toggleRecSubCustomerIdPanel(submissionId) {
+  const body = document.getElementById('rec-customer-id-panel-body');
+  const title = document.getElementById('rec-customer-id-panel-title');
+  if (!body || !title) return;
+
+  const rows = getFilteredMySubmissionSamples(submissionId);
+  title.textContent = submissionId
+    ? 'Customer ID — Submission #' + submissionId + ' (' + rows.length + ')'
+    : 'Customer ID — Submitted Samples (' + rows.length + ')';
+
+  if (rows.length === 0) {
+    body.innerHTML =
+      '<div style="padding:var(--sp-6);color:var(--txt-muted);text-align:center;">' +
+      'No submitted samples found for the current filter.' +
+      '</div>' +
+      '<div class="side-panel-footer" style="display:flex;justify-content:flex-end;padding:var(--sp-4);border-top:1px solid var(--clr-border, #e2e8f0);background:var(--clr-surface,#fff);">' +
+      '<button type="button" class="btn btn-secondary" onclick="closePanel(\'rec-customer-id-panel-overlay\')">Done</button>' +
+      '</div>';
+    openPanel('rec-customer-id-panel-overlay');
+    return;
+  }
+
+  const rowsHtml = rows.map(r => {
+    const isDirty = recSubDirty.has(r.id);
+    return '<div style="display:flex;align-items:center;gap:var(--sp-3);padding:var(--sp-3) var(--sp-4);border-bottom:1px solid var(--clr-border, #e2e8f0);font-size:0.84rem;">' +
+      '<div style="flex:0.22;min-width:140px;font-weight:600;color:var(--clr-primary);font-family:monospace;font-size:0.78rem;">' + escSubCustId(r.sampleId) + '</div>' +
+      '<div style="flex:0.08;min-width:80px;color:var(--txt-muted);font-size:0.72rem;text-transform:uppercase;letter-spacing:0.04em;">' + escSubCustId(r.submissionId) + '</div>' +
+      '<div style="flex:0.34;min-width:180px;">' +
+        '<input type="text" class="form-control" ' +
+        'data-sample-id="' + r.id + '" ' +
+        'value="' + escSubCustId(r.customer_id) + '" ' +
+        'placeholder="Enter customer ID…" ' +
+        'style="width:100%;" ' +
+        'onchange="recSubCustomerIdChanged(\'' + r.id + '\', this.value)" />' +
+      '</div>' +
+      '<div style="flex:0.36;color:var(--txt-muted);font-size:0.72rem;">' + escSubCustId(r.sampleType) + ' · ' + escSubCustId(r.test_name) + '</div>' +
+      (isDirty ? '<div style="flex:0;color:var(--clr-primary);font-size:0.68rem;font-weight:700;white-space:nowrap;">unsaved</div>' : '') +
+    '</div>';
+  }).join('');
+
+  body.innerHTML =
+    '<div style="padding:var(--sp-4);background:var(--clr-bg-3,#f1f5f9);border-bottom:1px solid var(--clr-border, #e2e8f0);font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--txt-secondary);display:flex;align-items:center;gap:var(--sp-2);">' +
+      '<span style="flex:0.22;">Sample ID</span>' +
+      '<span style="flex:0.08;">Submission</span>' +
+      '<span style="flex:0.34;">Customer ID</span>' +
+      '<span style="flex:0.36;">Type · Test</span>' +
+    '</div>' +
+    '<div style="padding:0 var(--sp-4) var(--sp-4);max-height:420px;overflow-y:auto;">' + rowsHtml + '</div>' +
+    '<div class="side-panel-footer" style="display:flex;justify-content:flex-end;gap:var(--sp-2);padding:var(--sp-4);border-top:1px solid var(--clr-border, #e2e8f0);background:var(--clr-surface,#fff);">' +
+      '<button type="button" class="btn btn-secondary" onclick="closePanel(\'rec-customer-id-panel-overlay\')">Done</button>' +
+      '<button type="button" class="btn btn-primary" onclick="recSubSaveCustomerIds()">Save Changes</button>' +
+    '</div>';
+
+  openPanel('rec-customer-id-panel-overlay');
+}
+
+/** In-memory update + dirty tracking for submitted-sample customer IDs. */
+window.recSubCustomerIdChanged = function(sampleId, value) {
+  const sample = DB.samples.find(s => s.id === sampleId);
+  if (sample) {
+    sample.customer_id = (value || '').trim();
+    if (sample.customer_id !== '') recSubDirty.add(sampleId); else recSubDirty.delete(sampleId);
+  }
+};
+
+/** Persist all pending customer-ID edits to the database. */
+async function recSubSaveCustomerIds() {
+  if (recSubDirty.size === 0) {
+    showToast('No changes to save.', 'info');
+    return;
+  }
+
+  let ok = 0, fail = 0;
+  for (const id of recSubDirty) {
+    const sample = DB.samples.find(s => s.id === id);
+    if (!sample) { fail++; continue; }
+    try {
+      await updateSample(id, { customer_id: sample.customer_id || '' });
+      ok++;
+    } catch (err) {
+      console.error('[RECEPTIONIST] Failed to save customer ID for sample ' + id + ':', err);
+      fail++;
+    }
+  }
+
+  recSubDirty.clear();
+
+  if (fail === 0) {
+    showToast('Customer ID saved for ' + ok + ' sample(s).', 'success');
+  } else {
+    showToast('Saved ' + ok + ' sample(s), ' + fail + ' failed.', 'error');
+  }
+
+  closePanel('rec-customer-id-panel-overlay');
+  renderMySubmissions();
+}
 
 // ── Bulk Add Handler ────────────────────────────────────────────
 function handleBulkAdd() {
@@ -1084,6 +1228,7 @@ function renderMySubmissions() {
         (sub.hasReturned ? ' <span class="badge badge-returned" title="' + escHtml(returnReasons) + '">↩ ' + sub.returnedCount + '</span>' : '') +
       '</td>' +
       '<td class="muted" style="font-size:0.75rem;">' + (completedDate ? formatDate(completedDate) : '—') + '</td>' +
+      '<td style="text-align:center;"><button type="button" class="btn btn-secondary btn-sm" onclick="event.stopPropagation();toggleRecSubCustomerIdPanel(\'' + sub.submissionId + '\')">🏷️ Customer ID</button></td>' +
     '</tr>';
   }).join('');
 
