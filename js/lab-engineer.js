@@ -4039,7 +4039,23 @@ function renderAnalystProgress() {
     setText('kpi-top-analyst', '—');
     setText('kpi-top-analyst-sub', '0 samples');
   }
-  setText('kpi-inprogress-now', labSamples.filter(s => s.status === 'in_progress').length);
+// Top analyst of the current calendar month (month-to-date, not date-filtered)
+  const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+  const monthCompleted = completed.filter(s => {
+    const d = new Date(s.completed_at);
+    return !isNaN(d.getTime()) && d >= monthStart && d <= new Date();
+  });
+  const monthCounts = {};
+  monthCompleted.forEach(s => { const k = attribute(s); monthCounts[k] = (monthCounts[k] || 0) + 1; });
+  const topMonth = analysts.length
+    ? analysts.reduce((best, a) => (monthCounts[a.id] || 0) > (monthCounts[best.id] || 0) ? a : best, analysts[0])
+    : null;
+  setText('kpi-top-analyst-month', '—');
+  setText('kpi-top-analyst-month-sub', '0 samples');
+  if (topMonth && (monthCounts[topMonth.id] || 0) > 0) {
+    setText('kpi-top-analyst-month', topMonth.full_name || topMonth.username);
+    setText('kpi-top-analyst-month-sub', (monthCounts[topMonth.id] || 0) + ' sample(s) this month');
+  }
 
   const p1 = document.getElementById('progress-p1');
   if (p1) p1.textContent = 'Samples completed between ' + (from || 'the beginning') +
