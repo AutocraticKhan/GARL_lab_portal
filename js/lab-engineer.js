@@ -4170,9 +4170,10 @@ function renderAnalystMetricGroup(cfg) {
   setText(kpiIds.completed, metrics.total);
   setText(kpiIds.active, metrics.activeCount + '/' + analysts.length);
 
+  const verb = kpiIds.subVerb || 'completed';
   if (metrics.top.analyst) {
     setText(kpiIds.top, metrics.top.analyst.full_name || metrics.top.analyst.username);
-    setText(kpiIds.topSub, metrics.top.count + ' sample(s) completed');
+    setText(kpiIds.topSub, metrics.top.count + ' sample(s) ' + verb);
   } else {
     setText(kpiIds.top, '—');
     setText(kpiIds.topSub, '0 samples');
@@ -4300,19 +4301,20 @@ function renderAnalystProgress() {
       topSub: 'kpi-top-analyst-sub',
       topMonth: 'kpi-top-analyst-month',
       topMonthSub: 'kpi-top-analyst-month-sub',
+      subVerb: 'preprocessed',
     },
     barChart: {
       key: 'bar',
       canvasId: 'chart-analysts',
-      datasetLabel: 'Samples analysed',
+      datasetLabel: 'Samples preprocessed',
       subtitleId: 'progress-p1',
-      subtitleText: 'Samples completed between ' + rangeLabel + ' · ' + claimMetrics.total + ' total.',
+      subtitleText: 'Preprocessed samples completed between ' + rangeLabel + ' · ' + claimMetrics.total + ' total.',
     },
     trendChart: {
       key: 'trend',
       canvasId: 'chart-trend',
       subtitleId: 'progress-p2',
-      subtitleText: (metric === 'started' ? 'Samples started (toggled In Progress)' : 'Samples completed') +
+      subtitleText: (metric === 'started' ? 'Preprocessing started (toggled In Progress)' : 'Preprocessed samples completed') +
         ' per month, ' + monthWindow + ' — the current month is month-to-date.',
     },
   });
@@ -4344,19 +4346,20 @@ function renderAnalystProgress() {
       topSub: 'kpi-inst-top-sub',
       topMonth: 'kpi-inst-top-month',
       topMonthSub: 'kpi-inst-top-month-sub',
+      subVerb: 'analysed',
     },
     barChart: {
       key: 'instBar',
       canvasId: 'chart-inst-analysts',
-      datasetLabel: 'Instrument runs completed',
+      datasetLabel: 'Samples analysed on instrument',
       subtitleId: 'progress-inst-p1',
-      subtitleText: 'Instrument completions between ' + rangeLabel + ' · ' + instMetrics.total + ' total.',
+      subtitleText: 'Samples analysed on instrument between ' + rangeLabel + ' · ' + instMetrics.total + ' total.',
     },
     trendChart: {
       key: 'instTrend',
       canvasId: 'chart-inst-trend',
       subtitleId: 'progress-inst-p2',
-      subtitleText: 'Instrument completions per month, ' + monthWindow + ' — the current month is month-to-date.',
+      subtitleText: 'Instrument analyses per month, ' + monthWindow + ' — the current month is month-to-date.',
     },
   });
 }

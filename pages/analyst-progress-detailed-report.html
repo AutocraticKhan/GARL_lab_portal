@@ -111,22 +111,22 @@ tbody tr:hover{background:#fbfdfc}
     <div class="meta-item"><span class="meta-label">Reporting range:</span><span class="meta-value" id="metaRange">—</span></div>
     <div class="meta-item"><span class="meta-label">Laboratory:</span><span class="meta-value" id="metaLab">—</span></div>
     <div class="meta-item"><span class="meta-label">Prepared by:</span><span class="meta-value" id="metaPrepared">—</span></div>
-    <div class="meta-item"><span class="meta-label">Data sources:</span><span class="meta-value">Analyst claims · Instrument completions · Saved reports</span></div>
+    <div class="meta-item"><span class="meta-label">Data sources:</span><span class="meta-value">Sample preprocessing claims · Instrument analysis · Saved reports</span></div>
     <div class="meta-item"><span class="meta-label">Coverage:</span><span class="meta-value">All analysts of this laboratory</span></div>
     <div class="meta-item"><span class="meta-label">Date basis:</span><span class="meta-value">KPIs: completed in range · Tables: claimed & toggled</span></div>
   </section>
 
   <section class="kpis" aria-label="Summary metrics">
-    <div class="kpi range"><span>SAMPLES COMPLETED</span><strong id="kCompleted">0</strong><small>Selected date range</small></div>
-    <div class="kpi range"><span>ACTIVE ANALYSTS</span><strong id="kActive">0/0</strong><small>With ≥1 sample in range</small></div>
-    <div class="kpi range"><span>TOP ANALYST</span><strong id="kTop" style="font-size:1.3rem;">—</strong><small id="kTopSub">0 samples</small></div>
-    <div class="kpi range"><span>IN PROGRESS NOW</span><strong id="kLive">0</strong><small>Across the whole lab</small></div>
+    <div class="kpi range"><span>SAMPLES PREPROCESSED</span><strong id="kCompleted">0</strong><small>Selected date range</small></div>
+    <div class="kpi range"><span>ACTIVE PREP ANALYSTS</span><strong id="kActive">0/0</strong><small>With ≥1 preprocessed sample in range</small></div>
+    <div class="kpi range"><span>TOP PREP ANALYST</span><strong id="kTop" style="font-size:1.3rem;">—</strong><small id="kTopSub">0 samples</small></div>
+    <div class="kpi range"><span>PREPROCESSING NOW</span><strong id="kLive">0</strong><small>In progress across the lab</small></div>
     <div class="kpi"><span>ANALYSTS</span><strong id="kAnalysts">0</strong><small>Active analysts in this lab</small></div>
-    <div class="kpi"><span>SAMPLES CLAIMED</span><strong id="kSamples">0</strong><small>Distinct sample IDs in register</small></div>
+    <div class="kpi"><span>SAMPLES CLAIMED (PREP)</span><strong id="kSamples">0</strong><small>Distinct sample IDs in register</small></div>
     <div class="kpi"><span>REPORTS SAVED</span><strong id="kReports">0</strong><small>PNAC + QSCERT authored</small></div>
     <div class="kpi"><span>NEEDING REWORK</span><strong id="kStale">0</strong><small>Saved reports flagged as stale</small></div>
-    <div class="kpi range"><span>INSTRUMENT RUNS</span><strong id="kInstCompleted">0</strong><small>Completed on machine in range</small></div>
-    <div class="kpi range"><span>ACTIVE INST. ANALYSTS</span><strong id="kInstActive">0/0</strong><small>With ≥1 machine run in range</small></div>
+    <div class="kpi range"><span>INSTRUMENT ANALYSES</span><strong id="kInstCompleted">0</strong><small>Analysed on instrument in range</small></div>
+    <div class="kpi range"><span>ACTIVE INST. ANALYSTS</span><strong id="kInstActive">0/0</strong><small>With ≥1 analysis in range</small></div>
     <div class="kpi range"><span>TOP ANALYST (INSTRUMENT)</span><strong id="kInstTop" style="font-size:1.3rem;">—</strong><small id="kInstTopSub">0 samples</small></div>
     <div class="kpi range"><span>TOP OF MONTH (INSTRUMENT)</span><strong id="kInstTopMonth" style="font-size:1.3rem;">—</strong><small id="kInstTopMonthSub">0 samples</small></div>
   </section>
@@ -139,7 +139,7 @@ tbody tr:hover{background:#fbfdfc}
     </div>
   </div>
 <section class="section">
-    <div class="section-head"><h2>1. Analyst workload summary</h2><span class="sub">All-time claim register · sample count = distinct sample IDs per analyst.</span></div>
+    <div class="section-head"><h2>1. Sample preprocessing summary (by analyst)</h2><span class="sub">All-time preprocessing claim register · sample count = distinct sample IDs per analyst.</span></div>
     <div class="table-wrap"><table id="analystTable">
       <thead><tr><th>Analyst</th><th>Analyst ID</th><th class="num">Samples</th><th class="num">In progress</th><th class="num">Received</th><th>Last activity</th><th>Sample IDs</th></tr></thead>
       <tbody></tbody>
@@ -147,7 +147,7 @@ tbody tr:hover{background:#fbfdfc}
   </section>
 
   <section class="section">
-    <div class="section-head"><h2>2. Sample assignment & activity register</h2><span class="sub">One row per analyst claim / sample assignment.</span></div>
+    <div class="section-head"><h2>2. Sample preprocessing assignment &amp; activity register</h2><span class="sub">One row per preprocessing claim (Received → In Progress).</span></div>
     <div class="toolbar no-print">
       <input id="searchSamples" type="search" placeholder="Search analyst, sample ID or submission ID…" aria-label="Search sample assignments">
       <select id="statusFilter" aria-label="Filter by status"><option value="">All statuses</option><option value="in_progress">In progress</option><option value="received">Received</option></select>
@@ -160,7 +160,7 @@ tbody tr:hover{background:#fbfdfc}
     </table></div>
   </section>
 <section class="section">
-    <div class="section-head"><h2>3. Instrument usage &amp; completion register</h2><span class="sub">Recorded automatically when an analyst clicks Complete or Mark All Complete.</span></div>
+    <div class="section-head"><h2>3. Instrument analysis &amp; usage register</h2><span class="sub">Recorded automatically when an analyst uses the instrument and clicks Complete or Mark All Complete.</span></div>
     <div class="toolbar no-print">
       <input id="searchInst" type="search" placeholder="Search analyst, instrument, sample ID or submission ID…" aria-label="Search instrument completions">
       <select id="instStatusFilter" aria-label="Filter instrument status"><option value="">All statuses</option><option value="completed">Completed</option><option value="reopened">Reopened</option></select>
@@ -189,8 +189,8 @@ tbody tr:hover{background:#fbfdfc}
   <section class="section">
     <div class="section-head"><h2>5. Reading this report</h2></div>
     <div class="details">
-      <div class="note"><strong>Sample workload:</strong> <code>created_at</code> is the claim (workload start) time. <code>toggled_at</code> is the most recent status-toggle activity. Sample counts are calculated from distinct <code>sample_id</code> values, not raw claim rows. The blue KPI cards follow the date range selected on the dashboard.</div>
-      <div class="note"><strong>Instrument &amp; report workload:</strong> Instrument completions record who marked each sample Complete for their lab. Completions made with a saved report can only be reopened by that completing analyst; completions without a saved report can be reopened by any analyst. Saved reports are grouped by <code>engineer_id</code> / <code>engineer_name</code>.</div>
+      <div class="note"><strong>Sample preprocessing workload:</strong> <code>created_at</code> is the preprocessing claim start time. <code>toggled_at</code> is the most recent status-toggle activity. Sample counts are calculated from distinct <code>sample_id</code> values, not raw claim rows. The top blue KPI cards follow the date range selected on the dashboard.</div>
+      <div class="note"><strong>Instrument analysis &amp; report workload:</strong> Instrument usage records who analysed each sample on the instrument and marked it Complete. Completions made with a saved report can only be reopened by that completing analyst; completions without a saved report can be reopened by any analyst. Saved reports are grouped by <code>engineer_id</code> / <code>engineer_name</code>.</div>
     </div>
   </section>
 
@@ -235,7 +235,7 @@ function renderMetaAndKpis() {
   $("kCompleted").textContent = s.completed_in_range ?? 0;
   $("kActive").textContent = (s.active_analysts ?? 0) + "/" + (s.total_analysts ?? 0);
   $("kTop").textContent = s.top_analyst || "—";
-  $("kTopSub").textContent = (s.top_analyst_count ?? 0) + " sample(s) completed";
+  $("kTopSub").textContent = (s.top_analyst_count ?? 0) + " sample(s) preprocessed";
   $("kLive").textContent = s.in_progress_now ?? 0;
 
   // Row 2 — report-level totals
@@ -249,7 +249,7 @@ function renderMetaAndKpis() {
   $("kInstCompleted").textContent = inst.completed_in_range ?? 0;
   $("kInstActive").textContent = (inst.active_analysts ?? 0) + "/" + (inst.total_analysts ?? 0);
   $("kInstTop").textContent = inst.top_analyst || "—";
-  $("kInstTopSub").textContent = (inst.top_analyst_count ?? 0) + " sample(s) completed";
+  $("kInstTopSub").textContent = (inst.top_analyst_count ?? 0) + " sample(s) analysed";
   $("kInstTopMonth").textContent = inst.top_analyst_month || "—";
   $("kInstTopMonthSub").textContent = (inst.top_analyst_month_count ?? 0) + " sample(s) this month";
 

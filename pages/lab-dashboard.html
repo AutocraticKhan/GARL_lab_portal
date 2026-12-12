@@ -758,7 +758,10 @@
         <!-- Date range filter -->
         <div class="table-wrap" style="margin-bottom:var(--sp-4);">
           <div class="table-toolbar">
-            <span class="table-toolbar-title">📊 Individual Analyst Progress Report</span>
+            <div>
+              <span class="table-toolbar-title">🧪 Sample Preprocessing — Analyst Progress Report</span>
+              <div style="font-size:0.75rem;color:var(--txt-muted);margin-top:2px;">Tracks analysts performing sample preprocessing (Received → In Progress)</div>
+            </div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;">
               <label style="display:flex;flex-direction:column;gap:3px;font-size:0.72rem;color:var(--txt-muted);">
                 Start date
@@ -777,12 +780,12 @@
         <div class="stats-grid" style="margin-bottom:var(--sp-4);">
           <div class="stat-card" style="--stat-accent:linear-gradient(135deg,#6366f1,#4f46e5);">
             <div class="stat-card-top">
-              <div class="stat-icon">✅</div>
+              <div class="stat-icon">🧪</div>
               <span class="stat-pill" style="color:#4338ca;background:#eef2ff;border:1px solid #c7d2fe;">In range</span>
             </div>
             <div class="stat-value" id="kpi-completed">0</div>
             <div class="stat-label">
-              <span>Samples Completed</span>
+              <span>Samples Preprocessed</span>
               <span class="stat-sub" style="color:var(--txt-muted);">Selected date range</span>
             </div>
           </div>
@@ -793,7 +796,7 @@
             </div>
             <div class="stat-value" id="kpi-active-analysts">0</div>
             <div class="stat-label">
-              <span>Active Analysts</span>
+              <span>Active Preprocessing Analysts</span>
               <span class="stat-sub" style="color:var(--txt-muted);">With ≥1 sample in range</span>
             </div>
           </div>
@@ -804,7 +807,7 @@
             </div>
             <div class="stat-value" id="kpi-top-analyst" style="font-size:1.3rem;">—</div>
             <div class="stat-label">
-              <span>Top Analyst</span>
+              <span>Top Preprocessing Analyst</span>
               <span class="stat-sub" id="kpi-top-analyst-sub" style="color:var(--txt-muted);">0 samples</span>
             </div>
           </div>
@@ -815,7 +818,7 @@
             </div>
             <div class="stat-value" id="kpi-top-analyst-month" style="font-size:1.3rem;">—</div>
             <div class="stat-label">
-              <span>Top Analyst of the Month</span>
+              <span>Top Preprocessing Analyst of Month</span>
               <span class="stat-sub" id="kpi-top-analyst-month-sub" style="color:var(--txt-muted);">0 samples</span>
             </div>
           </div>
@@ -839,14 +842,14 @@
         <!-- Charts -->
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:14px;">
           <div class="card">
-            <h2 style="font-size:0.9rem;margin:0;">Samples analysed per analyst</h2>
+            <h2 style="font-size:0.9rem;margin:0;">Samples preprocessed per analyst</h2>
             <p id="progress-p1" style="margin:2px 0 10px;color:var(--txt-muted);font-size:0.75rem;"></p>
             <div class="progress-chart-box"><canvas id="chart-analysts"></canvas></div>
           </div>
           <div class="card">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
               <div>
-                <h2 style="font-size:0.9rem;margin:0;">Progress over the last 12 months</h2>
+                <h2 style="font-size:0.9rem;margin:0;">Sample preprocessing over the last 12 months</h2>
                 <p id="progress-p2" style="margin:2px 0 10px;color:var(--txt-muted);font-size:0.75rem;"></p>
               </div>
               <label style="display:flex;flex-direction:column;gap:3px;font-size:0.72rem;color:var(--txt-muted);flex-shrink:0;">
@@ -862,14 +865,16 @@
         </div>
 
         <p style="font-size:0.78rem;color:var(--txt-muted);margin-top:var(--sp-3);padding-left:4px;">
-          💡 The line chart always shows the fixed 12-month window ending in the current month (the current month is month-to-date). The bar chart and KPIs follow the selected date range. "Started" counts each sample in the month its analyst first toggled it In Progress.
+          💡 This section tracks sample preprocessing (analysts who toggle samples Received → In Progress). The line chart shows the fixed 12-month window ending in the current month; the bar chart and KPIs follow the selected date range.
         </p>
 
-        <!-- ── INSTRUMENT USAGE / MACHINE ANALYSIS SECTION (below existing plots) ── -->
+        <!-- ── INSTRUMENT USAGE / INSTRUMENT ANALYSIS SECTION (below existing plots) ── -->
         <div class="table-wrap" style="margin-top:var(--sp-6);margin-bottom:var(--sp-4);">
           <div class="table-toolbar">
-            <span class="table-toolbar-title">⚙️ Instrument Usage &amp; Machine Analysis (Completion Tracking)</span>
-            <span style="font-size:0.75rem;color:var(--txt-muted);">Attributed to the analyst who marked each sample complete</span>
+            <div>
+              <span class="table-toolbar-title">🔬 Instrument Analysis — Usage per Analyst</span>
+              <div style="font-size:0.75rem;color:var(--txt-muted);margin-top:2px;">Tracks analysts using instruments for sample analysis (marked Complete)</div>
+            </div>
           </div>
         </div>
 
@@ -877,12 +882,12 @@
         <div class="stats-grid" style="margin-bottom:var(--sp-4);">
           <div class="stat-card" style="--stat-accent:linear-gradient(135deg,#0d9488,#0f766e);">
             <div class="stat-card-top">
-              <div class="stat-icon">⚙️</div>
+              <div class="stat-icon">🔬</div>
               <span class="stat-pill" style="color:#0f766e;background:#f0fdfa;border:1px solid #99f6e4;">In range</span>
             </div>
             <div class="stat-value" id="kpi-inst-completed">0</div>
             <div class="stat-label">
-              <span>Instrument Runs Completed</span>
+              <span>Samples Analysed on Instrument</span>
               <span class="stat-sub" style="color:var(--txt-muted);">Selected date range</span>
             </div>
           </div>
@@ -894,7 +899,7 @@
             <div class="stat-value" id="kpi-inst-active">0/0</div>
             <div class="stat-label">
               <span>Active Instrument Analysts</span>
-              <span class="stat-sub" style="color:var(--txt-muted);">With ≥1 run in range</span>
+              <span class="stat-sub" style="color:var(--txt-muted);">With ≥1 analysis in range</span>
             </div>
           </div>
           <div class="stat-card" style="--stat-accent:linear-gradient(135deg,#f59e0b,#d97706);">
@@ -924,19 +929,19 @@
         <!-- Instrument Usage Charts -->
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:14px;">
           <div class="card">
-            <h2 style="font-size:0.9rem;margin:0;">Instrument usage per analyst</h2>
+            <h2 style="font-size:0.9rem;margin:0;">Instrument analysis per analyst</h2>
             <p id="progress-inst-p1" style="margin:2px 0 10px;color:var(--txt-muted);font-size:0.75rem;"></p>
             <div class="progress-chart-box"><canvas id="chart-inst-analysts"></canvas></div>
           </div>
           <div class="card">
-            <h2 style="font-size:0.9rem;margin:0;">Instrument usage over the last 12 months</h2>
+            <h2 style="font-size:0.9rem;margin:0;">Instrument analysis over the last 12 months</h2>
             <p id="progress-inst-p2" style="margin:2px 0 10px;color:var(--txt-muted);font-size:0.75rem;"></p>
             <div class="progress-chart-box"><canvas id="chart-inst-trend"></canvas></div>
           </div>
         </div>
 
         <p style="font-size:0.78rem;color:var(--txt-muted);margin-top:var(--sp-3);padding-left:4px;">
-          💡 Instrument usage tracks who completed each sample on the machine/instrument (via Complete or Mark All Complete). Both the bar chart and KPIs follow the selected date range; the trend chart covers the fixed 12-month window ending this month.
+          💡 This section tracks instrument usage for sample analysis (analysts who complete analysis on the instrument via Complete or Mark All Complete). Both the bar chart and KPIs follow the selected date range; the trend chart covers the fixed 12-month window ending this month.
         </p>
       </div>
 
