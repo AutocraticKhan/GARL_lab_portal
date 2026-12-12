@@ -111,7 +111,7 @@ tbody tr:hover{background:#fbfdfc}
     <div class="meta-item"><span class="meta-label">Reporting range:</span><span class="meta-value" id="metaRange">—</span></div>
     <div class="meta-item"><span class="meta-label">Laboratory:</span><span class="meta-value" id="metaLab">—</span></div>
     <div class="meta-item"><span class="meta-label">Prepared by:</span><span class="meta-value" id="metaPrepared">—</span></div>
-    <div class="meta-item"><span class="meta-label">Data sources:</span><span class="meta-value">Analyst claims · Saved reports</span></div>
+    <div class="meta-item"><span class="meta-label">Data sources:</span><span class="meta-value">Analyst claims · Instrument completions · Saved reports</span></div>
     <div class="meta-item"><span class="meta-label">Coverage:</span><span class="meta-value">All analysts of this laboratory</span></div>
     <div class="meta-item"><span class="meta-label">Date basis:</span><span class="meta-value">KPIs: completed in range · Tables: claimed & toggled</span></div>
   </section>
@@ -125,6 +125,10 @@ tbody tr:hover{background:#fbfdfc}
     <div class="kpi"><span>SAMPLES CLAIMED</span><strong id="kSamples">0</strong><small>Distinct sample IDs in register</small></div>
     <div class="kpi"><span>REPORTS SAVED</span><strong id="kReports">0</strong><small>PNAC + QSCERT authored</small></div>
     <div class="kpi"><span>NEEDING REWORK</span><strong id="kStale">0</strong><small>Saved reports flagged as stale</small></div>
+    <div class="kpi range"><span>INSTRUMENT RUNS</span><strong id="kInstCompleted">0</strong><small>Completed on machine in range</small></div>
+    <div class="kpi range"><span>ACTIVE INST. ANALYSTS</span><strong id="kInstActive">0/0</strong><small>With ≥1 machine run in range</small></div>
+    <div class="kpi range"><span>TOP ANALYST (INSTRUMENT)</span><strong id="kInstTop" style="font-size:1.3rem;">—</strong><small id="kInstTopSub">0 samples</small></div>
+    <div class="kpi range"><span>TOP OF MONTH (INSTRUMENT)</span><strong id="kInstTopMonth" style="font-size:1.3rem;">—</strong><small id="kInstTopMonthSub">0 samples</small></div>
   </section>
 
   <div class="report-toolbar no-print">
@@ -156,7 +160,20 @@ tbody tr:hover{background:#fbfdfc}
     </table></div>
   </section>
 <section class="section">
-    <div class="section-head"><h2>3. Saved reports authored by analysts</h2><span class="sub">Author attribution is taken from the session at save time.</span></div>
+    <div class="section-head"><h2>3. Instrument usage &amp; completion register</h2><span class="sub">Recorded automatically when an analyst clicks Complete or Mark All Complete.</span></div>
+    <div class="toolbar no-print">
+      <input id="searchInst" type="search" placeholder="Search analyst, instrument, sample ID or submission ID…" aria-label="Search instrument completions">
+      <select id="instStatusFilter" aria-label="Filter instrument status"><option value="">All statuses</option><option value="completed">Completed</option><option value="reopened">Reopened</option></select>
+      <select id="instReportFilter" aria-label="Filter report status at completion"><option value="">All report states</option><option value="true">With saved report</option><option value="false">Without saved report</option></select>
+      <button class="secondary" id="clearInstFilters" type="button">Clear filters</button>
+    </div>
+    <div class="table-wrap"><table id="instTable">
+      <thead><tr><th>Analyst</th><th>Analyst ID</th><th>Instrument / Lab</th><th>Submission ID</th><th>Sample ID</th><th>Report at Completion</th><th>Status</th><th>Completed at</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+  </section>
+<section class="section">
+    <div class="section-head"><h2>4. Saved reports authored by analysts</h2><span class="sub">Author attribution is taken from the session at save time.</span></div>
     <div class="toolbar no-print">
       <input id="searchReports" type="search" placeholder="Search report no., author, customer, lab or test…" aria-label="Search saved reports">
       <select id="reportTypeFilter" aria-label="Filter report type"><option value="">All report types</option><option value="pnac">PNAC</option><option value="qscert">QSCERT</option></select>
@@ -170,10 +187,10 @@ tbody tr:hover{background:#fbfdfc}
   </section>
 
   <section class="section">
-    <div class="section-head"><h2>4. Reading this report</h2></div>
+    <div class="section-head"><h2>5. Reading this report</h2></div>
     <div class="details">
-      <div class="note"><strong>Sample workload:</strong> <code>created_at</code> is the claim (workload start) time. <code>toggled_at</code> is the most recent status-toggle activity. Sample counts are calculated from distinct <code>sample_id</code> values, not raw claim rows. The four blue KPI cards follow the date range selected on the dashboard.</div>
-      <div class="note"><strong>Report workload:</strong> Saved reports are grouped by <code>engineer_id</code> / <code>engineer_name</code> for this laboratory. A report marked <em>Needs rework</em> has <code>is_stale = true</code>. Report complexity can be reviewed using sample count, elements and unit.</div>
+      <div class="note"><strong>Sample workload:</strong> <code>created_at</code> is the claim (workload start) time. <code>toggled_at</code> is the most recent status-toggle activity. Sample counts are calculated from distinct <code>sample_id</code> values, not raw claim rows. The blue KPI cards follow the date range selected on the dashboard.</div>
+      <div class="note"><strong>Instrument &amp; report workload:</strong> Instrument completions record who marked each sample Complete for their lab. Completions made with a saved report can only be reopened by that completing analyst; completions without a saved report can be reopened by any analyst. Saved reports are grouped by <code>engineer_id</code> / <code>engineer_name</code>.</div>
     </div>
   </section>
 
@@ -226,6 +243,15 @@ function renderMetaAndKpis() {
   $("kSamples").textContent = unique(payload.assignments.map(x => x.sample_id)).length;
   $("kReports").textContent = payload.savedReports.length;
   $("kStale").textContent = payload.savedReports.filter(x => x.is_stale).length;
+
+  // Row 3 — instrument usage KPIs
+  const inst = payload.instrumentSummary || {};
+  $("kInstCompleted").textContent = inst.completed_in_range ?? 0;
+  $("kInstActive").textContent = (inst.active_analysts ?? 0) + "/" + (inst.total_analysts ?? 0);
+  $("kInstTop").textContent = inst.top_analyst || "—";
+  $("kInstTopSub").textContent = (inst.top_analyst_count ?? 0) + " sample(s) completed";
+  $("kInstTopMonth").textContent = inst.top_analyst_month || "—";
+  $("kInstTopMonthSub").textContent = (inst.top_analyst_month_count ?? 0) + " sample(s) this month";
 
   $("generatedStamp").textContent = "Generated " + fmt(payload.generated_at) +
     " · " + (payload.lab_name || "—") + " · " + (payload.prepared_by || "—");
@@ -285,7 +311,27 @@ function renderAssignments() {
     || `<tr><td colspan="7" class="empty">No matching assignments.</td></tr>`;
 }
 
-/** Section 3: saved reports with search / type / staleness filters. */
+/** Section 3: instrument usage register with search / status / report filters. */
+function renderInstrumentUsages() {
+  const q = $("searchInst").value.toLowerCase();
+  const status = $("instStatusFilter").value;
+  const rep = $("instReportFilter").value;
+  const list = Array.isArray(payload.instrumentUsages) ? payload.instrumentUsages : [];
+  const rows = list.filter(x =>
+    (!status || x.status === status) &&
+    (!rep || String(!!x.completed_with_report) === rep) &&
+    [x.analyst_name, x.analyst_id, x.instrument, x.sample_id, x.submission_id]
+      .some(v => String(v).toLowerCase().includes(q)));
+  $("instTable").querySelector("tbody").innerHTML = rows.map(x =>
+    `<tr><td class="analyst">${esc(x.analyst_name)}</td><td>${esc(x.analyst_id)}</td><td>${esc(x.instrument)}</td>` +
+    `<td>${esc(x.submission_id)}</td><td class="report-id">${esc(x.sample_id)}</td>` +
+    `<td><span class="pill ${x.completed_with_report ? "received" : "current"}">${x.completed_with_report ? "With saved report" : "Without report"}</span></td>` +
+    `<td><span class="pill ${x.status === "reopened" ? "stale" : "received"}">${x.status === "reopened" ? "Reopened" : "Completed"}</span></td>` +
+    `<td>${fmt(x.completed_at)}</td></tr>`).join("")
+    || `<tr><td colspan="8" class="empty">No matching instrument completions.</td></tr>`;
+}
+
+/** Section 4: saved reports with search / type / staleness filters. */
 function renderReports() {
   const q = $("searchReports").value.toLowerCase();
   const type = $("reportTypeFilter").value;
@@ -308,10 +354,15 @@ function renderReports() {
 
 function wireControls() {
   ["searchSamples", "statusFilter", "rangeFilter"].forEach(id => $(id).addEventListener("input", renderAssignments));
+  ["searchInst", "instStatusFilter", "instReportFilter"].forEach(id => $(id).addEventListener("input", renderInstrumentUsages));
   ["searchReports", "reportTypeFilter", "staleFilter"].forEach(id => $(id).addEventListener("input", renderReports));
   $("clearFilters").addEventListener("click", () => {
     $("searchSamples").value = ""; $("statusFilter").value = ""; $("rangeFilter").value = "";
     renderAssignments();
+  });
+  $("clearInstFilters").addEventListener("click", () => {
+    $("searchInst").value = ""; $("instStatusFilter").value = ""; $("instReportFilter").value = "";
+    renderInstrumentUsages();
   });
   $("clearReportFilters").addEventListener("click", () => {
     $("searchReports").value = ""; $("reportTypeFilter").value = ""; $("staleFilter").value = "";
@@ -327,6 +378,7 @@ if (!hasPayload) {
   renderMetaAndKpis();
   renderSummary();
   renderAssignments();
+  renderInstrumentUsages();
   renderReports();
   wireControls();
 }</script>

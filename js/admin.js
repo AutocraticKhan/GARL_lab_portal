@@ -605,10 +605,11 @@ async function adminOverrideStatus(sampleId, newStatus) {
     // claims table. Ownership itself can never be reassigned (DB trigger) —
     // peer lab engineers still cannot undo each other's toggles.
     try {
-      await refreshSampleAnalysts();
+      await Promise.all([refreshSampleAnalysts(), refreshSampleInstrumentUsage()]);
       await syncSampleAnalystStatus(sampleId, newStatus);
+      await syncSampleInstrumentUsageStatus(sampleId, newStatus);
     } catch (claimErr) {
-      console.warn('[ADMIN] Analyst claim not synced after override:', claimErr.message);
+      console.warn('[ADMIN] Analyst claim/instrument usage not synced after override:', claimErr.message);
     }
     showToast('Sample status updated to "' + newStatus.replace('_',' ') + '".', 'success');
     renderAllSamples();

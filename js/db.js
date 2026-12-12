@@ -16,6 +16,7 @@ const DB = {
   muReports: [],
   muSampleMasses: [],
   sampleAnalysts: [],
+  sampleInstrumentUsage: [],
   systemState: { nextSubmissionId: 1001, submissionYear: null },
   elements: [],
 };
@@ -240,6 +241,17 @@ async function initDB() {
   } catch (anErr) {
     DB.sampleAnalysts = [];
     console.warn('[DB] sample_analysts not loaded — run sql/create_sample_analysts.sql first:', anErr.message);
+  }
+
+  // Machine / instrument completion tracking (one row per sample in
+  // sample_instrument_usage). Loaded tolerantly so a database that has not
+  // yet run sql/create_sample_instrument_usage.sql still boots normally.
+  try {
+    const usages = await supabaseFetch('sample_instrument_usage');
+    DB.sampleInstrumentUsage = usages || [];
+  } catch (insErr) {
+    DB.sampleInstrumentUsage = [];
+    console.warn('[DB] sample_instrument_usage not loaded — run sql/create_sample_instrument_usage.sql first:', insErr.message);
   }
 
   // Load system state
@@ -588,6 +600,14 @@ async function reopenSampleForReanalysis(sampleId, reason = '', note = '') {
   const actor     = currentUser();
   const actorName = actor ? actor.full_name : 'Lab Engineer';
 
+  // Enforce reopen ownership: completions recorded with a saved report
+  // can only be reopened by the analyst who completed them.
+  await refreshOneSampleInstrumentUsage(sampleId);
+  const reopenPerm = canUserReopenSample(sampleId, actor);
+  if (!reopenPerm.allowed) {
+    throw new Error('This sample was completed with a saved report by ' + reopenPerm.ownerName + ' — only they can reopen it.');
+  }
+
   const patch = {
     status: 'assigned',
     assigned_at: new Date().toISOString(),
@@ -596,6 +616,12 @@ async function reopenSampleForReanalysis(sampleId, reason = '', note = '') {
   };
   const updated = await updateSample(sampleId, patch);
   if (!updated) throw new Error('Failed to update sample in database');
+
+  try {
+    await markSampleInstrumentReopened(sampleId);
+  } catch (insErr) {
+    console.warn('[DB] sample_instrument_usage reopen sync skipped:', insErr.message);
+  }
 
   const windowTxt = windowInfo.withinWindow
     ? 'within the ' + REOPEN_FREE_WINDOW_DAYS + '-day correction window'
@@ -1305,6 +1331,258 @@ async function syncSampleAnalystStatus(sampleId, sampleStatus) {
   const i = DB.sampleAnalysts.indexOf(existing);
   if (i !== -1) DB.sampleAnalysts[i] = updated;
   return updated;
+}
+
+/* ── Sample instrument usage (Complete / machine analysis tracking) ── */
+// One row per sample in sample_instrument_usage records which logged-in
+// user marked the sample Complete, their lab/instrument, and whether a
+// saved report existed for the submission at the time of completion.
+// Tolerant when sql/create_sample_instrument_usage.sql has not been run yet.
+
+function isMissingInstrumentTableError(err) {
+  const code = err && err.code;
+  const msg = (err && err.message) || '';
+  return code === 'PGRST205' || code === '42P01' || /does not exist|Could not find the table/i.test(msg);
+}
+
+/** Refresh the in-memory instrument usage list from Supabase. */
+async function refreshSampleInstrumentUsage() {
+  try {
+    const rows = await supabaseFetch('sample_instrument_usage');
+    DB.sampleInstrumentUsage = rows || [];
+  } catch (err) {
+    console.warn('[DB] sample_instrument_usage not loaded — run sql/create_sample_instrument_usage.sql first:', err.message);
+  }
+}
+
+/** Refresh ONLY one sample's instrument usage row via an indexed lookup. */
+async function refreshOneSampleInstrumentUsage(sampleId) {
+  if (!supabaseClient) return getSampleInstrumentUsage(sampleId);
+  let row = null;
+  try {
+    row = await supabaseFindOne('sample_instrument_usage', 'sample_id', sampleId);
+  } catch (err) {
+    console.warn('[DB] sample_instrument_usage lookup failed — run sql/create_sample_instrument_usage.sql first:', err.message);
+    return getSampleInstrumentUsage(sampleId);
+  }
+  const list = DB.sampleInstrumentUsage || (DB.sampleInstrumentUsage = []);
+  const i = list.findIndex(u => u.sample_id === sampleId);
+  if (row) {
+    if (i === -1) list.push(row);
+    else list[i] = row;
+  } else if (i !== -1) {
+    list.splice(i, 1);
+  }
+  return row;
+}
+
+/** The instrument usage row for a sample, or null when never recorded. */
+function getSampleInstrumentUsage(sampleId) {
+  return (DB.sampleInstrumentUsage || []).find(u => u.sample_id === sampleId) || null;
+}
+
+/**
+ * Check whether `user` is allowed to reopen a completed sample.
+ * Completions recorded WITHOUT a saved report (or legacy rows with no
+ * usage record) can be reopened by anyone; completions WITH a saved
+ * report can only be reopened by the user who completed them.
+ */
+function canUserReopenSample(sampleId, user) {
+  const usage = getSampleInstrumentUsage(sampleId);
+  if (!usage || !usage.completed_with_report) {
+    return { allowed: true, usage: usage || null };
+  }
+  const uid = user ? user.id : null;
+  if (uid && usage.analyst_id === uid) {
+    return { allowed: true, usage };
+  }
+  return {
+    allowed: false,
+    ownerId: usage.analyst_id,
+    ownerName: usage.analyst_name || 'another analyst',
+    usage,
+  };
+}
+
+/**
+ * Record machine/instrument completion for a single sample.
+ * @param {object} sample
+ * @param {{id: string, full_name: string, lab_id?: string}} user
+ * @param {object} [opts]
+ * @param {boolean} [opts.withReport=false]
+ * @param {string} [opts.instrument='']
+ * @param {boolean} [opts.fresh=true]
+ */
+async function recordSampleInstrumentUsage(sample, user, opts = {}) {
+  const { withReport = false, instrument = '', fresh = true } = opts;
+  try {
+    if (fresh) await refreshOneSampleInstrumentUsage(sample.id);
+    const existing = getSampleInstrumentUsage(sample.id);
+    const list = DB.sampleInstrumentUsage || (DB.sampleInstrumentUsage = []);
+
+    if (existing && existing.analyst_id !== user.id) {
+      if (existing.completed_with_report && existing.status === 'completed') {
+        throw new Error('This sample was already completed with a saved report by ' + existing.analyst_name + '.');
+      }
+      // Prior row was completed without a report or already reopened: clear it so the new analyst owns it.
+      const deleted = await supabaseDelete('sample_instrument_usage', existing.id);
+      if (!deleted) throw new Error('Failed to replace old instrument usage record');
+      const ci = list.findIndex(u => u.sample_id === sample.id);
+      if (ci !== -1) list.splice(ci, 1);
+    }
+
+    const now = new Date().toISOString();
+    const labId = (user && user.lab_id) || sample.lab_id || '';
+    const lab = labId ? getLab(labId) : null;
+    const row = {
+      id: (existing && existing.analyst_id === user.id && existing.id) ? existing.id : generateId('ins'),
+      sample_id: sample.id,
+      submission_id: sample.submissionId || (existing ? existing.submission_id : '') || '',
+      lab_id: labId,
+      analyst_id: user.id,
+      analyst_name: user.full_name,
+      instrument: instrument || (lab && lab.lab_name) || '',
+      completed_with_report: !!withReport,
+      status: 'completed',
+      completed_at: now,
+      created_at: existing && existing.analyst_id === user.id && existing.created_at ? existing.created_at : now,
+      updated_at: now,
+    };
+
+    const ok = await supabaseUpsert('sample_instrument_usage', row, 'sample_id');
+    if (!ok) throw new Error('Failed to record instrument usage in database');
+    const i = list.findIndex(u => u.sample_id === sample.id);
+    if (i === -1) list.push(row);
+    else list[i] = row;
+    return row;
+  } catch (err) {
+    if (isMissingInstrumentTableError(err)) {
+      console.warn('[DB] sample_instrument_usage missing — run sql/create_sample_instrument_usage.sql:', err.message);
+      return null;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Record machine/instrument completion for MANY samples in one batch.
+ * @param {object[]} samples
+ * @param {{id: string, full_name: string, lab_id?: string}} user
+ * @param {object} [opts]
+ */
+async function recordSampleInstrumentUsageBatch(samples, user, opts = {}) {
+  const list = (samples || []).filter(Boolean);
+  if (!list.length) return [];
+  const { withReport = false, instrument = '' } = opts;
+
+  try {
+    const now = new Date().toISOString();
+    const cache = DB.sampleInstrumentUsage || (DB.sampleInstrumentUsage = []);
+    const staleIds = [];
+    const staleSampleIds = [];
+    const rows = [];
+
+    for (const sample of list) {
+      const existing = getSampleInstrumentUsage(sample.id);
+      if (existing && existing.analyst_id !== user.id) {
+        if (existing.completed_with_report && existing.status === 'completed') {
+          throw new Error('This sample was already completed with a saved report by ' + existing.analyst_name + '.');
+        }
+        staleIds.push(existing.id);
+        staleSampleIds.push(sample.id);
+      }
+      const labId = (user && user.lab_id) || sample.lab_id || '';
+      const lab = labId ? getLab(labId) : null;
+      rows.push({
+        id: (existing && existing.analyst_id === user.id && existing.id) ? existing.id : generateId('ins'),
+        sample_id: sample.id,
+        submission_id: sample.submissionId || (existing ? existing.submission_id : '') || '',
+        lab_id: labId,
+        analyst_id: user.id,
+        analyst_name: user.full_name,
+        instrument: instrument || (lab && lab.lab_name) || '',
+        completed_with_report: !!withReport,
+        status: 'completed',
+        completed_at: now,
+        created_at: existing && existing.analyst_id === user.id && existing.created_at ? existing.created_at : now,
+        updated_at: now,
+      });
+    }
+
+    if (staleIds.length) {
+      const okDel = await supabaseDeleteMany('sample_instrument_usage', staleIds);
+      if (!okDel) throw new Error('Failed to clear old instrument usage records');
+    }
+    const ok = await supabaseUpsert('sample_instrument_usage', rows, 'sample_id');
+    if (!ok) throw new Error('Failed to record instrument usage batch in database');
+
+    for (const sid of staleSampleIds) {
+      const idx = cache.findIndex(u => u.sample_id === sid);
+      if (idx !== -1) cache.splice(idx, 1);
+    }
+    for (const row of rows) {
+      const idx = cache.findIndex(u => u.sample_id === row.sample_id);
+      if (idx === -1) cache.push(row);
+      else cache[idx] = row;
+    }
+    return rows;
+  } catch (err) {
+    if (isMissingInstrumentTableError(err)) {
+      console.warn('[DB] sample_instrument_usage missing — run sql/create_sample_instrument_usage.sql:', err.message);
+      return [];
+    }
+    throw err;
+  }
+}
+
+/** Mark a sample's instrument usage row as reopened (when sample leaves completed). */
+async function markSampleInstrumentReopened(sampleId) {
+  try {
+    await refreshOneSampleInstrumentUsage(sampleId);
+    const existing = getSampleInstrumentUsage(sampleId);
+    if (!existing || existing.status === 'reopened') return existing || null;
+    const patch = { status: 'reopened', updated_at: new Date().toISOString() };
+    const ok = await supabaseUpdate('sample_instrument_usage', existing.id, patch);
+    if (!ok) throw new Error('Failed to update instrument usage status');
+    const updated = { ...existing, ...patch };
+    const i = DB.sampleInstrumentUsage.indexOf(existing);
+    if (i !== -1) DB.sampleInstrumentUsage[i] = updated;
+    return updated;
+  } catch (err) {
+    if (isMissingInstrumentTableError(err)) return null;
+    throw err;
+  }
+}
+
+/** Keep sample_instrument_usage in sync after an admin status override. */
+async function syncSampleInstrumentUsageStatus(sampleId, sampleStatus) {
+  try {
+    const existing = getSampleInstrumentUsage(sampleId);
+    if (!existing) return null;
+    const wanted = sampleStatus === 'completed' ? 'completed' : 'reopened';
+    if (existing.status === wanted) return existing;
+    const patch = { status: wanted, updated_at: new Date().toISOString() };
+    const ok = await supabaseUpdate('sample_instrument_usage', existing.id, patch);
+    if (!ok) throw new Error('Failed to sync instrument usage status');
+    const updated = { ...existing, ...patch };
+    const i = DB.sampleInstrumentUsage.indexOf(existing);
+    if (i !== -1) DB.sampleInstrumentUsage[i] = updated;
+    return updated;
+  } catch (err) {
+    if (isMissingInstrumentTableError(err)) return null;
+    throw err;
+  }
+}
+
+/** Refresh DB.savedReports from Supabase (safe camelCase cache target). */
+async function refreshSavedReports() {
+  try {
+    const rows = await supabaseFetch('saved_reports');
+    if (rows) DB.savedReports = rows;
+  } catch (err) {
+    console.warn('[DB] saved_reports refresh failed:', err.message);
+  }
+  return DB.savedReports;
 }
 
 /* ── Workflow queries ────────────────────────────────────────── */

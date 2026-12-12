@@ -131,18 +131,19 @@ async function switchEngTab(tabId) {
   // for every logged-in user — not only after a full page reload.
   if (tabId === 'eng-tab-assigned' || tabId === 'eng-tab-returned' || tabId === 'eng-tab-completed') {
     try {
-      await Promise.all([refreshTable('samples'), refreshSampleAnalysts()]);
+      await Promise.all([refreshTable('samples'), refreshSampleAnalysts(), refreshSampleInstrumentUsage()]);
     } catch (err) {
       console.warn('[LAB] Could not refresh samples, using cached data:', err.message);
     }
   }
-  // The progress report also needs fresh analyst claims (who toggled what)
-  // and the latest user rows, so analysts deactivated in the admin panel
-  // disappear from the report immediately — not only after a full reload.
+  // The progress report also needs fresh analyst claims (who toggled what),
+  // instrument completion records, and the latest user rows, so analysts
+  // deactivated in the admin panel disappear from the report immediately.
   if (tabId === 'eng-tab-progress') {
     const results = await Promise.allSettled([
       refreshTable('samples'),
       refreshSampleAnalysts(),
+      refreshSampleInstrumentUsage(),
       refreshTable('users'),
     ]);
     const failed = results.filter(r => r.status === 'rejected');
@@ -223,6 +224,20 @@ function wireEngEvents() {
 
   const confirmReanalyseBtn = document.getElementById('btn-confirm-reanalyse');
   if (confirmReanalyseBtn) confirmReanalyseBtn.addEventListener('click', handleReopenSubmit);
+
+  // ── Confirm complete without saved report modal wiring ──
+  const closeNoReportBtn = document.getElementById('close-complete-no-report-modal');
+  if (closeNoReportBtn) closeNoReportBtn.addEventListener('click', () => resolveNoReportConfirm(false));
+  const cancelNoReportBtn = document.getElementById('cancel-complete-no-report-modal');
+  if (cancelNoReportBtn) cancelNoReportBtn.addEventListener('click', () => resolveNoReportConfirm(false));
+  const confirmNoReportBtn = document.getElementById('btn-confirm-complete-no-report');
+  if (confirmNoReportBtn) confirmNoReportBtn.addEventListener('click', () => resolveNoReportConfirm(true));
+  const noReportOverlay = document.getElementById('modal-complete-no-report');
+  if (noReportOverlay) {
+    noReportOverlay.addEventListener('click', (e) => {
+      if (e.target === noReportOverlay) resolveNoReportConfirm(false);
+    });
+  }
 
   // Report modal close
   document.getElementById('close-report-panel').addEventListener('click', () => closePanel('report-overlay'));
@@ -502,9 +517,13 @@ function renderReturnedSubmissions() {
 async function openSubmissionPanel(submissionId) {
   activeSubmissionId = submissionId;
 
-  // Pull the latest analyst claims first so the name shown beside the
-  // Received/In Progress toggle is fresh for whoever opens the panel.
-  await refreshSampleAnalysts();
+  // Pull the latest analyst claims, instrument usage, and saved reports first so
+  // the toggle/completion attribution names and report status are always fresh.
+  await Promise.all([
+    refreshSampleAnalysts(),
+    refreshSampleInstrumentUsage(),
+    refreshSavedReports(),
+  ]);
   if (activeSubmissionId !== submissionId) return; // a newer panel was opened meanwhile
 
   const submissions = getSubmissionsForLab(engSession.lab_id);
@@ -574,6 +593,19 @@ async function openSubmissionPanel(submissionId) {
     const isDone      = isSampleDone(s);
     const canReturn   = !isDone && !isReturned;
     const sampleIdLabel = s.sampleId || s.sampleNumber || s.sampleName || '—';
+    const instUsage   = isCompleted ? getSampleInstrumentUsage(s.id) : null;
+    const reopenPerm  = isCompleted ? canUserReopenSample(s.id, engSession) : { allowed: true };
+    const isMyInstRun = !!(instUsage && engSession && instUsage.analyst_id === engSession.id);
+    const instAnalystChip = (isCompleted && instUsage && instUsage.analyst_name)
+      ? '<span title="' + escAttr(
+          'Marked complete by ' + instUsage.analyst_name +
+          (instUsage.completed_at ? ' on ' + formatDateTime(instUsage.completed_at) : '') +
+          (instUsage.completed_with_report
+            ? ' (with saved report — only ' + (isMyInstRun ? 'you' : instUsage.analyst_name) + ' can reopen)'
+            : ' (without saved report — any analyst can reopen)')
+        ) + '" style="font-size:0.7rem;color:#0f766e;font-weight:700;white-space:nowrap;cursor:help;">' +
+        '⚙️ ' + escHtml(instUsage.analyst_name) + (isMyInstRun ? ' (you)' : '') + '</span>'
+      : '';
 
     const rowBg = isArchived ? 'rgba(100,116,139,0.08)'
                 : isReturned ? 'rgba(245,158,11,0.08)'
@@ -587,6 +619,12 @@ async function openSubmissionPanel(submissionId) {
         : isCompleted
           ? '<span style="font-size:0.72rem;color:var(--clr-success);font-weight:600;">✓ Complete</span>'
           : statusBadge(s.status);
+
+    const reopenBtnHtml = isCompleted
+      ? (reopenPerm.allowed
+          ? '<button class="btn btn-ghost btn-sm" title="Reopen this sample back to pending (free within ' + REOPEN_FREE_WINDOW_DAYS + ' days of completion)" onclick="openReopenModal(\'' + s.id + '\')" style="color:var(--clr-primary);">↺ Reopen</button>'
+          : '<button class="btn btn-ghost btn-sm" disabled title="' + escAttr('Completed with saved report by ' + reopenPerm.ownerName + ' — only they can reopen this sample.') + '" style="color:var(--txt-muted);opacity:0.5;cursor:not-allowed;">🔒 Reopen</button>')
+      : '';
 
     return '<div class="submission-sample-row" data-sample-id="' + s.id + '" style="border:1px solid var(--clr-border);border-radius:var(--r-md);padding:var(--sp-3);margin-bottom:var(--sp-2);background:' + rowBg + ';">' +
       '<div style="display:flex;align-items:flex-start;gap:var(--sp-3);">' +
@@ -603,21 +641,25 @@ async function openSubmissionPanel(submissionId) {
               '<span style="font-weight:600;font-family:monospace;font-size:0.85rem;color:' + (isCompleted ? 'var(--clr-success)' : 'var(--clr-primary)') + ';">' + escHtml(sampleIdLabel) + '</span>' +
               '<span style="margin-left:var(--sp-2);font-size:0.72rem;color:var(--txt-muted);">' + escHtml(s.sampleType || '—') + '</span>' +
             '</div>' +
-            '<div style="display:flex;align-items:center;gap:8px;">' +
-              statusCell + buildSampleProgressToggle(s) +
+            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+              statusCell + instAnalystChip + buildSampleProgressToggle(s) +
               (canReturn ? '<button class="btn btn-ghost btn-sm" title="Send this sample back to reception" onclick="openReturnModal(\'' + sub.submissionId + '\', \'' + s.id + '\')" style="color:#b45309;">↩ Return</button>' : '') +
-              (isCompleted ? '<button class="btn btn-ghost btn-sm" title="Reopen this sample back to pending (free within ' + REOPEN_FREE_WINDOW_DAYS + ' days of completion)" onclick="openReopenModal(\'' + s.id + '\')" style="color:var(--clr-primary);">↺ Reopen</button>' : '') +
+              reopenBtnHtml +
             '</div>' +
           '</div>' +
           elemChipsHtml +
           (isCompleted ? (function() {
             const win = getReopenWindowInfo(s);
+            const completedByPart = instUsage && instUsage.analyst_name
+              ? ' by <strong>' + escHtml(instUsage.analyst_name) + '</strong>' +
+                (instUsage.completed_with_report ? ' (report saved · locked to completer)' : ' (no saved report · reopenable by any analyst)')
+              : '';
             const style = win.withinWindow
               ? 'margin-top:6px;font-size:0.75rem;color:#047857;background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.25);border-radius:var(--r-sm);padding:4px 8px;'
               : 'margin-top:6px;font-size:0.75rem;color:#b45309;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.25);border-radius:var(--r-sm);padding:4px 8px;';
             const winTxt = win.withinWindow
-              ? '<strong>Completed:</strong> ' + formatDateTime(s.completed_at) + ' · free reopen available until ' + formatDateTime(win.deadline.toISOString())
-              : '<strong>Completed:</strong> ' + formatDateTime(s.completed_at) + ' · ' + REOPEN_FREE_WINDOW_DAYS + '-day window passed — reopening now requires a reason';
+              ? '<strong>Completed:</strong> ' + formatDateTime(s.completed_at) + completedByPart + ' · free reopen available until ' + formatDateTime(win.deadline.toISOString())
+              : '<strong>Completed:</strong> ' + formatDateTime(s.completed_at) + completedByPart + ' · ' + REOPEN_FREE_WINDOW_DAYS + '-day window passed — reopening now requires a reason';
             return '<div style="' + style + '">↺ ' + winTxt + '</div>';
           })() : '') +
           (function() {
@@ -765,6 +807,61 @@ async function openSubmissionPanel(submissionId) {
   openPanel('sample-panel-overlay');
 }
 
+let pendingNoReportResolver = null;
+
+function resolveNoReportConfirm(confirmed) {
+  closeModal('modal-complete-no-report');
+  if (pendingNoReportResolver) {
+    const resolve = pendingNoReportResolver;
+    pendingNoReportResolver = null;
+    resolve(!!confirmed);
+  }
+}
+
+function confirmCompleteWithoutReport(sub, count, singleSample) {
+  const infoEl = document.getElementById('complete-no-report-info');
+  if (infoEl) {
+    const subLabel = sub && sub.submissionId ? '#' + sub.submissionId : 'this submission';
+    if (singleSample) {
+      const sampleLabel = singleSample.sampleId || singleSample.sampleNumber || singleSample.sampleName || singleSample.id;
+      infoEl.textContent = 'No saved report was found for submission ' + subLabel +
+        '. Do you want to mark sample ' + sampleLabel + ' complete without a saved report?';
+    } else {
+      infoEl.textContent = 'No saved report was found for submission ' + subLabel +
+        '. Do you want to mark ' + count + ' sample(s) complete without a saved report?';
+    }
+  }
+  if (pendingNoReportResolver) {
+    const prev = pendingNoReportResolver;
+    pendingNoReportResolver = null;
+    prev(false);
+  }
+  openModal('modal-complete-no-report');
+  return new Promise(resolve => {
+    pendingNoReportResolver = resolve;
+  });
+}
+
+function currentInstrumentLabel() {
+  const lab = engSession && engSession.lab_id ? getLab(engSession.lab_id) : null;
+  return (lab && lab.lab_name) || (engSession && engSession.lab_name) || '';
+}
+
+function findSubmissionForSample(sample) {
+  if (!sample) return null;
+  const subs = getSubmissionsForLab(engSession.lab_id);
+  return subs.find(s => s.samples.some(x => x.id === sample.id)) || {
+    submissionId: sample.submissionId || '',
+    firstSampleId: sample.sampleId || sample.sampleNumber || '',
+  };
+}
+
+async function checkSubmissionHasSavedReport(sub) {
+  await refreshSavedReports();
+  const fullSubId = getFullSubmissionId(sub);
+  return getSavedReportsForSubmission(fullSubId).length > 0;
+}
+
 // ── Toggle a single sample's completion ────────────────────────
 async function toggleSampleComplete(sampleId, checked) {
   const target = getSample(sampleId);
@@ -775,10 +872,30 @@ async function toggleSampleComplete(sampleId, checked) {
   }
   try {
     if (checked) {
+      const sub = findSubmissionForSample(target);
+      const hasSavedReport = await checkSubmissionHasSavedReport(sub);
+      if (!hasSavedReport) {
+        const proceed = await confirmCompleteWithoutReport(sub, 1, target);
+        if (!proceed) {
+          if (activeSubmissionId) openSubmissionPanel(activeSubmissionId);
+          return;
+        }
+      }
+      await recordSampleInstrumentUsage(target, engSession, {
+        withReport: hasSavedReport,
+        instrument: currentInstrumentLabel(),
+      });
       await setSampleStatus(sampleId, 'completed', 'Sample completed by ' + engSession.full_name);
     } else if (target && target.status === 'completed') {
       // Completed samples must go through the reopen/reanalyse flow so
-      // the 3-day window and reason rules are always enforced.
+      // ownership (if saved report existed) and the 3-day window are enforced.
+      await refreshOneSampleInstrumentUsage(sampleId);
+      const perm = canUserReopenSample(sampleId, engSession);
+      if (!perm.allowed) {
+        showToast('This sample was completed with a saved report by ' + perm.ownerName + ' — only they can reopen it.', 'warning');
+        if (activeSubmissionId) openSubmissionPanel(activeSubmissionId);
+        return;
+      }
       if (activeSubmissionId) openSubmissionPanel(activeSubmissionId);
       openReopenModal(sampleId);
       return;
@@ -791,6 +908,7 @@ async function toggleSampleComplete(sampleId, checked) {
     if (activeSubmissionId) openSubmissionPanel(activeSubmissionId);
   } catch (err) {
     showToast('Error updating sample: ' + err.message, 'error');
+    if (activeSubmissionId) openSubmissionPanel(activeSubmissionId);
   }
 }
 
@@ -809,6 +927,12 @@ async function handleMarkAllComplete() {
     return;
   }
 
+  const hasSavedReport = await checkSubmissionHasSavedReport(sub);
+  if (!hasSavedReport) {
+    const proceed = await confirmCompleteWithoutReport(sub, incomplete.length);
+    if (!proceed) return;
+  }
+
   const btn = document.getElementById('btn-mark-all-complete');
   if (btn) { btn.disabled = true; btn.textContent = 'Processing…'; }
 
@@ -816,9 +940,11 @@ async function handleMarkAllComplete() {
   let errorCount = 0;
   const targetIds = incomplete.map(s => s.id);
   const bulkNote = 'Sample completed by ' + engSession.full_name + ' (bulk)';
+  const instOpts = { withReport: hasSavedReport, instrument: currentInstrumentLabel() };
   try {
-    // Fast path: ONE UPDATE for all samples + ONE batched event insert,
-    // instead of 2 sequential requests per sample (100 round-trips for 50).
+    await refreshSampleInstrumentUsage();
+    // Fast path: ONE batch instrument usage upsert + ONE sample UPDATE + ONE batched event insert.
+    await recordSampleInstrumentUsageBatch(incomplete, engSession, instOpts);
     successCount = await setSampleStatusBatch(targetIds, 'completed', bulkNote);
     errorCount = targetIds.length - successCount;
   } catch (err) {
@@ -830,6 +956,7 @@ async function handleMarkAllComplete() {
     errorCount = 0;
     for (const sample of incomplete) {
       try {
+        await recordSampleInstrumentUsage(sample, engSession, { ...instOpts, fresh: false });
         await setSampleStatus(sample.id, 'completed', bulkNote);
         successCount++;
       } catch (err2) {
@@ -864,11 +991,19 @@ async function handleMarkAllComplete() {
  * only); once the window has passed the reason becomes required.
  * @param {string} sampleId
  */
-function openReopenModal(sampleId) {
+async function openReopenModal(sampleId) {
   const sample = getSample(sampleId);
   if (!sample) { showToast('Sample not found. Refresh and try again.', 'error'); return; }
   if (sample.status !== 'completed') {
     showToast('Only samples marked complete can be reopened.', 'warning');
+    return;
+  }
+
+  await refreshOneSampleInstrumentUsage(sampleId);
+  const perm = canUserReopenSample(sampleId, engSession);
+  if (!perm.allowed) {
+    showToast('This sample was completed with a saved report by ' + perm.ownerName + ' — only they can reopen it.', 'warning');
+    if (activeSubmissionId) openSubmissionPanel(activeSubmissionId);
     return;
   }
 
@@ -3894,7 +4029,7 @@ async function toggleAllSamplesProgress(submissionId) {
    ════════════════════════════════════════════════════════════ */
 const PROG_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const ANALYST_PALETTE = ['#2563eb', '#16a34a', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#db2777', '#65a30d', '#ea580c', '#0d9488'];
-let progressCharts = { bar: null, trend: null };
+let progressCharts = { bar: null, trend: null, instBar: null, instTrend: null };
 
 function analystColor(index) {
   return ANALYST_PALETTE[index % ANALYST_PALETTE.length];
@@ -3954,7 +4089,7 @@ function progressChartTheme() {
 }
 
 function destroyProgressCharts() {
-  ['bar', 'trend'].forEach(k => {
+  ['bar', 'trend', 'instBar', 'instTrend'].forEach(k => {
     if (progressCharts[k]) {
       progressCharts[k].destroy();
       progressCharts[k] = null;
@@ -3979,6 +4114,128 @@ function makeProgressChart(key, canvasId, cfg) {
     if (sc.grid !== false) sc.grid = Object.assign({ color: theme.grid }, sc.grid || {});
   });
   progressCharts[key] = new Chart(canvas, cfg);
+}
+
+/** Pick the highest-scoring analyst from a { [id]: count } map. */
+function pickTopAnalyst(analysts, counts) {
+  if (!analysts.length) return { analyst: null, count: 0 };
+  const top = analysts.reduce((best, a) => (counts[a.id] || 0) > (counts[best.id] || 0) ? a : best, analysts[0]);
+  const count = counts[top.id] || 0;
+  return { analyst: count > 0 ? top : null, count };
+}
+
+/** Aggregate range KPIs, month-to-date leader, and YYYY-MM buckets for a list of samples. */
+function summarizeAnalystMetrics(items, analysts, getAnalystId, getTimestamp, from, to) {
+  const inRange = items.filter(item => {
+    const d = String(getTimestamp(item) || '').slice(0, 10);
+    return d && (!from || d >= from) && (!to || d <= to);
+  });
+  const counts = {};
+  inRange.forEach(item => {
+    const k = getAnalystId(item);
+    counts[k] = (counts[k] || 0) + 1;
+  });
+  const activeCount = analysts.filter(a => (counts[a.id] || 0) > 0).length;
+  const top = pickTopAnalyst(analysts, counts);
+
+  const now = new Date();
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const monthCounts = {};
+  items.forEach(item => {
+    const d = new Date(getTimestamp(item));
+    if (!isNaN(d.getTime()) && d >= monthStart && d <= now) {
+      const k = getAnalystId(item);
+      monthCounts[k] = (monthCounts[k] || 0) + 1;
+    }
+  });
+  const topMonth = pickTopAnalyst(analysts, monthCounts);
+
+  const byMonth = {};
+  items.forEach(item => {
+    const id = getAnalystId(item);
+    const key = String(getTimestamp(item) || '').slice(0, 7);
+    if (!key) return;
+    if (!byMonth[id]) byMonth[id] = {};
+    byMonth[id][key] = (byMonth[id][key] || 0) + 1;
+  });
+
+  return { total: inRange.length, counts, activeCount, top, topMonth, byMonth };
+}
+
+/** Populate the 4 KPI cards and render the per-analyst bar + 12-month trend charts. */
+function renderAnalystMetricGroup(cfg) {
+  const { analysts, metrics, months, trendSrc, kpiIds, barChart, trendChart } = cfg;
+  const setText = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+
+  setText(kpiIds.completed, metrics.total);
+  setText(kpiIds.active, metrics.activeCount + '/' + analysts.length);
+
+  if (metrics.top.analyst) {
+    setText(kpiIds.top, metrics.top.analyst.full_name || metrics.top.analyst.username);
+    setText(kpiIds.topSub, metrics.top.count + ' sample(s) completed');
+  } else {
+    setText(kpiIds.top, '—');
+    setText(kpiIds.topSub, '0 samples');
+  }
+
+  if (metrics.topMonth.analyst) {
+    setText(kpiIds.topMonth, metrics.topMonth.analyst.full_name || metrics.topMonth.analyst.username);
+    setText(kpiIds.topMonthSub, metrics.topMonth.count + ' sample(s) this month');
+  } else {
+    setText(kpiIds.topMonth, '—');
+    setText(kpiIds.topMonthSub, '0 samples');
+  }
+
+  setText(barChart.subtitleId, barChart.subtitleText);
+  setText(trendChart.subtitleId, trendChart.subtitleText);
+
+  const barLabels = analysts.map(a => a.full_name || a.username);
+  const barData   = analysts.map(a => metrics.counts[a.id] || 0);
+  const barColors = analysts.map((a, i) => analystColor(i));
+  makeProgressChart(barChart.key, barChart.canvasId, {
+    type: 'bar',
+    data: {
+      labels: barLabels,
+      datasets: [{
+        label: barChart.datasetLabel,
+        data: barData,
+        backgroundColor: barColors,
+        borderRadius: 6,
+        maxBarThickness: 56,
+      }],
+    },
+    options: {
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            label: c => c.raw + ' sample(s)' + (metrics.total ? ' (' + Math.round(c.raw / metrics.total * 100) + '%)' : ''),
+          },
+        },
+      },
+      scales: { y: { beginAtZero: true, ticks: { precision: 0 } } },
+    },
+  });
+
+  const src = trendSrc || metrics.byMonth;
+  const datasets = analysts.map((a, i) => ({
+    label: a.full_name || a.username,
+    borderColor: analystColor(i),
+    backgroundColor: analystColor(i),
+    tension: 0.3,
+    pointRadius: 3,
+    data: months.map(m => (src[a.id] && src[a.id][m.key]) || 0),
+  }));
+
+  makeProgressChart(trendChart.key, trendChart.canvasId, {
+    type: 'line',
+    data: { labels: months.map(m => m.label), datasets },
+    options: {
+      interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { position: 'bottom' }, tooltip: { itemSort: (a, b) => b.raw - a.raw } },
+      scales: { y: { beginAtZero: true, ticks: { precision: 0 } } },
+    },
+  });
 }
 
 function renderAnalystProgress() {
@@ -4007,131 +4264,99 @@ function renderAnalystProgress() {
   const analystIdx = new Map(analysts.map((a, i) => [a.id, i]));
   const labSamples = getSamplesForLab(engSession.lab_id);
   const completed  = labSamples.filter(s => s.status === 'completed' && s.completed_at);
-
-  // Attribution: the analyst row decides WHO did the sample; anything
-  // claimed before tracking existed (or never claimed) is excluded from
-  // the charts below (bucketed internally as "untracked").
-  const attribute = s => {
-    const row = getSampleAnalyst(s.id);
-    return row && analystIdx.has(row.analyst_id) ? row.analyst_id : 'untracked';
-  };
-
-  // ── KPIs + bar data (date-filtered by completed_at) ──
-  const inRange = completed.filter(s => {
-    const d = String(s.completed_at).slice(0, 10);
-    return (!from || d >= from) && (!to || d <= to);
-  });
-  const counts = {};
-  inRange.forEach(s => { const k = attribute(s); counts[k] = (counts[k] || 0) + 1; });
-  const total = inRange.length;
-  const activeCount = analysts.filter(a => (counts[a.id] || 0) > 0).length;
-
-  const setText = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-  setText('kpi-completed', total);
-  setText('kpi-active-analysts', activeCount + '/' + analysts.length);
-  const top = analysts.length
-    ? analysts.reduce((best, a) => (counts[a.id] || 0) > (counts[best.id] || 0) ? a : best, analysts[0])
-    : null;
-  if (top && (counts[top.id] || 0) > 0) {
-    setText('kpi-top-analyst', top.full_name || top.username);
-    setText('kpi-top-analyst-sub', counts[top.id] + ' sample(s) completed');
-  } else {
-    setText('kpi-top-analyst', '—');
-    setText('kpi-top-analyst-sub', '0 samples');
-  }
-// Top analyst of the current calendar month (month-to-date, not date-filtered)
-  const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
-  const monthCompleted = completed.filter(s => {
-    const d = new Date(s.completed_at);
-    return !isNaN(d.getTime()) && d >= monthStart && d <= new Date();
-  });
-  const monthCounts = {};
-  monthCompleted.forEach(s => { const k = attribute(s); monthCounts[k] = (monthCounts[k] || 0) + 1; });
-  const topMonth = analysts.length
-    ? analysts.reduce((best, a) => (monthCounts[a.id] || 0) > (monthCounts[best.id] || 0) ? a : best, analysts[0])
-    : null;
-  setText('kpi-top-analyst-month', '—');
-  setText('kpi-top-analyst-month-sub', '0 samples');
-  if (topMonth && (monthCounts[topMonth.id] || 0) > 0) {
-    setText('kpi-top-analyst-month', topMonth.full_name || topMonth.username);
-    setText('kpi-top-analyst-month-sub', (monthCounts[topMonth.id] || 0) + ' sample(s) this month');
-  }
-
-  const p1 = document.getElementById('progress-p1');
-  if (p1) p1.textContent = 'Samples completed between ' + (from || 'the beginning') +
-    ' and ' + (to || 'today') + ' · ' + total + ' total.';
+  const months     = buildProgressMonths(12);
+  const rangeLabel = (from || 'the beginning') + ' and ' + (to || 'today');
+  const monthWindow = months[0].label + ' to ' + months[months.length - 1].label;
 
   destroyProgressCharts();
 
-  // ── Chart 1: samples analysed per analyst (bar) ──
-  const barLabels = analysts.map(a => a.full_name || a.username);
-  const barData   = analysts.map(a => counts[a.id] || 0);
-  const barColors = analysts.map((a, i) => analystColor(i));
-  makeProgressChart('bar', 'chart-analysts', {
-    type: 'bar',
-    data: {
-      labels: barLabels,
-      datasets: [{
-        label: 'Samples analysed',
-        data: barData,
-        backgroundColor: barColors,
-        borderRadius: 6,
-        maxBarThickness: 56,
-      }],
-    },
-    options: {
-      plugins: {
-        legend: { display: false },
-        tooltip: {
-          callbacks: {
-            label: c => c.raw + ' sample(s)' + (total ? ' (' + Math.round(c.raw / total * 100) + '%)' : ''),
-          },
-        },
-      },
-      scales: { y: { beginAtZero: true, ticks: { precision: 0 } } },
-    },
-  });
-
-  // ── Chart 2: 12-month trend, one line per analyst ──
-  const metric = metricEl ? metricEl.value : 'completed';
-  const months = buildProgressMonths(12);
-
-  const bump = (bucket, id, key) => {
-    if (!bucket[id]) bucket[id] = {};
-    bucket[id][key] = (bucket[id][key] || 0) + 1;
+  // ── 1. Existing plots: attribution via Received <-> In Progress toggle (sample_analysts) ──
+  const attributeClaim = s => {
+    const row = getSampleAnalyst(s.id);
+    return row && analystIdx.has(row.analyst_id) ? row.analyst_id : 'untracked';
   };
-  const completedByMonth = {};
-  completed.forEach(s => bump(completedByMonth, attribute(s), String(s.completed_at).slice(0, 7)));
+  const claimMetrics = summarizeAnalystMetrics(completed, analysts, attributeClaim, s => s.completed_at, from, to);
+
+  const metric = metricEl ? metricEl.value : 'completed';
   const startedByMonth = {};
   (DB.sampleAnalysts || []).forEach(a => {
-    // created_at = first claim = when analysis STARTED (toggled_at would
-    // move on every release/re-claim and distort the monthly history).
+    // created_at = first claim = when analysis STARTED (toggled_at moves on re-claim).
     if (analystIdx.has(a.analyst_id) && a.created_at) {
-      bump(startedByMonth, a.analyst_id, String(a.created_at).slice(0, 7));
+      const key = String(a.created_at).slice(0, 7);
+      if (!startedByMonth[a.analyst_id]) startedByMonth[a.analyst_id] = {};
+      startedByMonth[a.analyst_id][key] = (startedByMonth[a.analyst_id][key] || 0) + 1;
     }
   });
-  const src = metric === 'started' ? startedByMonth : completedByMonth;
 
-  const datasets = analysts.map((a, i) => ({
-    label: a.full_name || a.username,
-    borderColor: analystColor(i),
-    backgroundColor: analystColor(i),
-    tension: 0.3,
-    pointRadius: 3,
-    data: months.map(m => (src[a.id] && src[a.id][m.key]) || 0),
-  }));
-  const p2 = document.getElementById('progress-p2');
-  if (p2) p2.textContent = (metric === 'started' ? 'Samples started (toggled In Progress)' : 'Samples completed') +
-    ' per month, ' + months[0].label + ' to ' + months[months.length - 1].label +
-    ' — the current month is month-to-date.';
+  renderAnalystMetricGroup({
+    analysts,
+    metrics: claimMetrics,
+    months,
+    trendSrc: metric === 'started' ? startedByMonth : claimMetrics.byMonth,
+    kpiIds: {
+      completed: 'kpi-completed',
+      active: 'kpi-active-analysts',
+      top: 'kpi-top-analyst',
+      topSub: 'kpi-top-analyst-sub',
+      topMonth: 'kpi-top-analyst-month',
+      topMonthSub: 'kpi-top-analyst-month-sub',
+    },
+    barChart: {
+      key: 'bar',
+      canvasId: 'chart-analysts',
+      datasetLabel: 'Samples analysed',
+      subtitleId: 'progress-p1',
+      subtitleText: 'Samples completed between ' + rangeLabel + ' · ' + claimMetrics.total + ' total.',
+    },
+    trendChart: {
+      key: 'trend',
+      canvasId: 'chart-trend',
+      subtitleId: 'progress-p2',
+      subtitleText: (metric === 'started' ? 'Samples started (toggled In Progress)' : 'Samples completed') +
+        ' per month, ' + monthWindow + ' — the current month is month-to-date.',
+    },
+  });
 
-  makeProgressChart('trend', 'chart-trend', {
-    type: 'line',
-    data: { labels: months.map(m => m.label), datasets },
-    options: {
-      interaction: { mode: 'index', intersect: false },
-      plugins: { legend: { position: 'bottom' }, tooltip: { itemSort: (a, b) => b.raw - a.raw } },
-      scales: { y: { beginAtZero: true, ticks: { precision: 0 } } },
+  // ── 2. New plots below: attribution via Complete button (sample_instrument_usage) ──
+  const instCompleted = completed.filter(s => {
+    const u = getSampleInstrumentUsage(s.id);
+    return u && u.status === 'completed' && analystIdx.has(u.analyst_id);
+  });
+  const attributeInst = s => {
+    const u = getSampleInstrumentUsage(s.id);
+    return u && u.status === 'completed' && analystIdx.has(u.analyst_id) ? u.analyst_id : 'untracked';
+  };
+  const getInstDate = s => {
+    const u = getSampleInstrumentUsage(s.id);
+    return (u && u.completed_at) || s.completed_at;
+  };
+  const instMetrics = summarizeAnalystMetrics(instCompleted, analysts, attributeInst, getInstDate, from, to);
+
+  renderAnalystMetricGroup({
+    analysts,
+    metrics: instMetrics,
+    months,
+    trendSrc: instMetrics.byMonth,
+    kpiIds: {
+      completed: 'kpi-inst-completed',
+      active: 'kpi-inst-active',
+      top: 'kpi-inst-top',
+      topSub: 'kpi-inst-top-sub',
+      topMonth: 'kpi-inst-top-month',
+      topMonthSub: 'kpi-inst-top-month-sub',
+    },
+    barChart: {
+      key: 'instBar',
+      canvasId: 'chart-inst-analysts',
+      datasetLabel: 'Instrument runs completed',
+      subtitleId: 'progress-inst-p1',
+      subtitleText: 'Instrument completions between ' + rangeLabel + ' · ' + instMetrics.total + ' total.',
+    },
+    trendChart: {
+      key: 'instTrend',
+      canvasId: 'chart-inst-trend',
+      subtitleId: 'progress-inst-p2',
+      subtitleText: 'Instrument completions per month, ' + monthWindow + ' — the current month is month-to-date.',
     },
   });
 }
@@ -4159,33 +4384,59 @@ function buildDetailedReportPayload() {
   const labSamples     = getSamplesForLab(engSession.lab_id);
   const sampleById     = new Map(labSamples.map(s => [s.id, s]));
   const claimsBySample = new Map((DB.sampleAnalysts || []).map(r => [r.sample_id, r]));
+  const instBySample   = new Map((DB.sampleInstrumentUsage || []).map(r => [r.sample_id, r]));
 
   // ── Summary — identical maths to renderAnalystProgress so the
-  //    report's KPIs match the four dashboard badges exactly ──
+  //    report's KPIs match the dashboard badges exactly ──
   const completed = labSamples.filter(s => s.status === 'completed' && s.completed_at);
-  const inRange   = completed.filter(s => {
-    const d = String(s.completed_at).slice(0, 10);
-    return (!from || d >= from) && (!to || d <= to);
+  const claimMetrics = summarizeAnalystMetrics(
+    completed,
+    analysts,
+    s => {
+      const claim = claimsBySample.get(s.id);
+      return claim && analystIds.has(claim.analyst_id) ? claim.analyst_id : 'untracked';
+    },
+    s => s.completed_at,
+    from,
+    to
+  );
+
+  const instCompleted = completed.filter(s => {
+    const u = instBySample.get(s.id);
+    return u && u.status === 'completed' && analystIds.has(u.analyst_id);
   });
-  const counts = {};
-  inRange.forEach(s => {
-    const claim = claimsBySample.get(s.id);
-    const key = claim && analystIds.has(claim.analyst_id) ? claim.analyst_id : 'untracked';
-    counts[key] = (counts[key] || 0) + 1;
-  });
-  const activeCount = analysts.filter(a => (counts[a.id] || 0) > 0).length;
-  const top = analysts.length
-    ? analysts.reduce((best, a) => (counts[a.id] || 0) > (counts[best.id] || 0) ? a : best, analysts[0])
-    : null;
-  const topCount = top ? (counts[top.id] || 0) : 0;
+  const instMetrics = summarizeAnalystMetrics(
+    instCompleted,
+    analysts,
+    s => {
+      const u = instBySample.get(s.id);
+      return u && u.status === 'completed' && analystIds.has(u.analyst_id) ? u.analyst_id : 'untracked';
+    },
+    s => {
+      const u = instBySample.get(s.id);
+      return (u && u.completed_at) || s.completed_at;
+    },
+    from,
+    to
+  );
 
   const summary = {
-    completed_in_range: inRange.length,
-    active_analysts: activeCount,
+    completed_in_range: claimMetrics.total,
+    active_analysts: claimMetrics.activeCount,
     total_analysts: analysts.length,
-    top_analyst: topCount > 0 ? (top.full_name || top.username) : '—',
-    top_analyst_count: topCount,
+    top_analyst: claimMetrics.top.analyst ? (claimMetrics.top.analyst.full_name || claimMetrics.top.analyst.username) : '—',
+    top_analyst_count: claimMetrics.top.count,
     in_progress_now: labSamples.filter(s => s.status === 'in_progress').length,
+  };
+
+  const instrumentSummary = {
+    completed_in_range: instMetrics.total,
+    active_analysts: instMetrics.activeCount,
+    total_analysts: analysts.length,
+    top_analyst: instMetrics.top.analyst ? (instMetrics.top.analyst.full_name || instMetrics.top.analyst.username) : '—',
+    top_analyst_count: instMetrics.top.count,
+    top_analyst_month: instMetrics.topMonth.analyst ? (instMetrics.topMonth.analyst.full_name || instMetrics.topMonth.analyst.username) : '—',
+    top_analyst_month_count: instMetrics.topMonth.count,
   };
 
   // ── Full claim register: one row per sample_analysts record,
@@ -4203,6 +4454,24 @@ function buildDetailedReportPayload() {
       sample_id: s.sample_number || row.sample_id,
       sample_status: s.status || '',
       completed_at: s.completed_at || '',
+    };
+  }).filter(Boolean);
+
+  // ── Instrument usage register: one row per sample_instrument_usage record,
+  //    joined to this lab's samples ──
+  const instrumentUsages = (DB.sampleInstrumentUsage || []).map(row => {
+    const s = sampleById.get(row.sample_id);
+    if (!s) return null;
+    return {
+      analyst_name: row.analyst_name || '—',
+      analyst_id: row.analyst_id || '—',
+      instrument: row.instrument || '—',
+      completed_with_report: !!row.completed_with_report,
+      status: row.status || 'completed',
+      completed_at: row.completed_at || s.completed_at || '',
+      submission_id: row.submission_id || '',
+      sample_id: s.sample_number || row.sample_id,
+      sample_status: s.status || '',
     };
   }).filter(Boolean);
 
@@ -4236,8 +4505,10 @@ function buildDetailedReportPayload() {
     lab_name: (lab && lab.lab_name) || engSession.lab_name || '—',
     prepared_by: engSession.full_name || engSession.username || '—',
     summary,
+    instrumentSummary,
     analysts: analysts.map(a => ({ id: a.id, name: a.full_name || a.username || '—' })),
     assignments,
+    instrumentUsages,
     savedReports,
   };
 }
