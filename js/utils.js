@@ -425,6 +425,56 @@ function splitAddressNote(raw) {
   };
 }
 
+// ── Reason + Note packing (single existing DB column) ─────────
+/**
+ * Combine a dropdown reason and an optional/other note into a single
+ * existing TEXT column (samples.return_reason or samples.archive_reason)
+ * using a "|" delimiter. No Supabase schema change is required.
+ * @param {string} reason
+ * @param {string} note
+ * @returns {string}
+ */
+function combineReasonWithNote(reason, note) {
+  const r = String(reason ?? '').trim();
+  const n = String(note ?? '').trim();
+  if (!r && !n) return '';
+  if (!n) return r.replace(/\|/g, '/');
+  // A pipe inside the reason would be mistaken for the delimiter
+  return r.replace(/\|/g, '/') + '|' + n;
+}
+
+/**
+ * Split a stored return_reason or archive_reason back into { reason, note }.
+ * Splits on the FIRST "|" only, so pipes typed inside the note are kept.
+ * Legacy rows without a "|" return the whole value as the reason.
+ * @param {string} raw
+ * @returns {{reason: string, note: string}}
+ */
+function splitReasonNote(raw) {
+  const str = String(raw ?? '');
+  const idx = str.indexOf('|');
+  if (idx === -1) return { reason: str.trim(), note: '' };
+  return {
+    reason: str.slice(0, idx).trim(),
+    note: str.slice(idx + 1).trim(),
+  };
+}
+
+/**
+ * Format a packed reason + note for display.
+ * When "Other (specify in notes)" was chosen with a note, display the note
+ * directly; otherwise show "reason — note" when both are present.
+ * @param {string} raw
+ * @returns {string}
+ */
+function formatReasonWithNote(raw) {
+  const { reason, note } = splitReasonNote(raw);
+  if (!reason && !note) return '';
+  if (reason === 'Other (specify in notes)' && note) return note;
+  if (reason && note) return reason + ' — ' + note;
+  return reason || note;
+}
+
 // ── Number formatting ─────────────────────────────────────────
 function zeroPad(n, len = 2) { return String(n).padStart(len, '0'); }
 

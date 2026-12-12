@@ -495,7 +495,7 @@ function renderReturnedSubmissions() {
   }
 
   tbody.innerHTML = submissions.map(sub => {
-    const reasons = [...new Set(sub.returnedSamples.map(s => s.return_reason).filter(Boolean))];
+    const reasons = [...new Set(sub.returnedSamples.map(s => formatReasonWithNote(s.return_reason)).filter(Boolean))];
     const sampleList = sub.returnedSamples
       .map(s => s.sampleId || s.sampleNumber || s.id)
       .slice(0, 3)
@@ -671,13 +671,13 @@ async function openSubmissionPanel(submissionId) {
             '</div>';
           })() +
           (isReturned ? '<div style="margin-top:6px;font-size:0.75rem;color:#b45309;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.25);border-radius:var(--r-sm);padding:4px 8px;">' +
-            '<strong>Returned:</strong> ' + escHtml(s.return_reason || 'No reason given') +
+            '<strong>Returned:</strong> ' + escHtml(formatReasonWithNote(s.return_reason) || 'No reason given') +
             (s.returned_by ? ' · by ' + escHtml(s.returned_by) : '') +
             (s.returned_at ? ' · ' + formatDateTime(s.returned_at) : '') +
             ((Number(s.return_count) || 0) > 1 ? ' · returned ' + s.return_count + '×' : '') +
           '</div>' : '') +
           (isArchived ? '<div style="margin-top:6px;font-size:0.75rem;color:var(--txt-secondary);background:rgba(100,116,139,0.1);border:1px solid rgba(100,116,139,0.25);border-radius:var(--r-sm);padding:4px 8px;">' +
-            '<strong>Archived:</strong> ' + escHtml(s.archive_reason || 'No reason given') +
+            '<strong>Archived:</strong> ' + escHtml(formatReasonWithNote(s.archive_reason) || 'No reason given') +
             (s.archived_by ? ' · by ' + escHtml(s.archived_by) : '') +
             (s.archived_at ? ' · ' + formatDateTime(s.archived_at) : '') +
           '</div>' : '') +

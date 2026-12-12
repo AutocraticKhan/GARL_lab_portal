@@ -845,7 +845,12 @@ async function bulkUpdateSamples(patches) {
 async function returnSamplesToReception(sampleIds, reason, note) {
   const ids = [...new Set(sampleIds || [])];
   if (!ids.length) throw new Error('Select at least one sample to return.');
-  if (!reason) throw new Error('A return reason is required.');
+  const cleanReason = String(reason ?? '').trim();
+  const cleanNote   = String(note ?? '').trim();
+  if (!cleanReason) throw new Error('A return reason is required.');
+  if (cleanReason === 'Other (specify in notes)' && !cleanNote) {
+    throw new Error('Please add a note explaining the return reason.');
+  }
 
   const targets = ids.map(id => getSample(id)).filter(Boolean);
   if (targets.length !== ids.length) {
@@ -860,13 +865,14 @@ async function returnSamplesToReception(sampleIds, reason, note) {
   const now   = new Date().toISOString();
   const actor = currentUser();
   const actorName = actor ? actor.full_name : 'Lab Engineer';
+  const packedReason = combineReasonWithNote(cleanReason, cleanNote);
 
   const patches = targets.map(s => ({
     id: s.id,
     sampleId: s.sampleId,
     status: 'returned',
     returned_at: now,
-    return_reason: reason,
+    return_reason: packedReason,
     returned_by: actorName,
     return_count: (Number(s.return_count) || 0) + 1,
     // Keep status and timestamp columns in sync — the sample is no longer complete.
@@ -874,7 +880,7 @@ async function returnSamplesToReception(sampleIds, reason, note) {
   }));
 
   const result = await bulkUpdateSamples(patches);
-  const logNote = note ? (reason + ' — ' + note) : reason;
+  const logNote = formatReasonWithNote(packedReason);
   await logEventBatch(targets.map(s => ({
     sample_id: s.id,
     type: 'returned',
@@ -950,7 +956,12 @@ async function resubmitSamples(items, note) {
 async function archiveReturnedSamples(sampleIds, reason, note) {
   const ids = [...new Set(sampleIds || [])];
   if (!ids.length) throw new Error('Select at least one sample to archive.');
-  if (!reason) throw new Error('An archive reason is required.');
+  const cleanReason = String(reason ?? '').trim();
+  const cleanNote   = String(note ?? '').trim();
+  if (!cleanReason) throw new Error('An archive reason is required.');
+  if (cleanReason === 'Other (specify in notes)' && !cleanNote) {
+    throw new Error('Please add a note explaining the archive reason.');
+  }
 
   const targets = ids.map(id => getSample(id)).filter(Boolean);
   if (targets.length !== ids.length) {
@@ -965,6 +976,7 @@ async function archiveReturnedSamples(sampleIds, reason, note) {
   const now   = new Date().toISOString();
   const actor = currentUser();
   const actorName = actor ? actor.full_name : 'Receptionist';
+  const packedReason = combineReasonWithNote(cleanReason, cleanNote);
 
   const patches = targets.map(s => ({
     id: s.id,
@@ -972,11 +984,11 @@ async function archiveReturnedSamples(sampleIds, reason, note) {
     status: 'archived',
     archived_at: now,
     archived_by: actorName,
-    archive_reason: reason,
+    archive_reason: packedReason,
   }));
 
   const result = await bulkUpdateSamples(patches);
-  const logNote = note ? (reason + ' — ' + note) : reason;
+  const logNote = formatReasonWithNote(packedReason);
   await logEventBatch(targets.map(s => ({
     sample_id: s.id,
     type: 'archived',
