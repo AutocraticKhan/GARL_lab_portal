@@ -1215,7 +1215,7 @@ function renderMySubmissions() {
       .filter(Boolean).sort().reverse();
     const completedDate = completedDates[0] || null;
 
-    const returnReasons = [...new Set(sub.returnedSamples.map(s => s.return_reason).filter(Boolean))].join(' · ');
+    const returnReasons = [...new Set(sub.returnedSamples.map(s => formatReasonWithNote(s.return_reason)).filter(Boolean))].join(' · ');
 
     return '<tr class="clickable' + (sub.hasReturned ? ' needs-review-row' : '') + '" onclick="openRecSubmissionPanel(\'' + sub.submissionId + '\')">' +
       '<td><strong style="color:var(--clr-primary);font-size:0.82rem;">#' + escHtml(sub.submissionId) + '</strong></td>' +
@@ -1290,7 +1290,7 @@ function renderReviewQueue() {
       '<td class="muted">' + (lab ? escHtml(lab.lab_name) : '—') + '</td>' +
       '<td class="muted">' + escHtml(sub.test_name || '—') + '</td>' +
       '<td style="text-align:center;font-weight:700;color:#dc2626;">' + sub.returnedCount + ' / ' + sub.sampleCount + '</td>' +
-      '<td class="muted" style="font-size:0.78rem;max-width:220px;">' + escHtml(latestReturn ? (latestReturn.return_reason || '—') : '—') + '</td>' +
+      '<td class="muted" style="font-size:0.78rem;max-width:220px;">' + escHtml(latestReturn ? (formatReasonWithNote(latestReturn.return_reason) || '—') : '—') + '</td>' +
       '<td class="muted" style="font-size:0.75rem;">' + (sub.latestReturnedAt ? formatDateTime(sub.latestReturnedAt) : '—') + '</td>' +
       '<td class="muted" style="font-size:0.78rem;">' + escHtml(getUserName(sub.collected_by)) + '</td>' +
       '<td><button type="button" class="btn btn-primary btn-sm">Review →</button></td>' +
@@ -1327,6 +1327,7 @@ function renderArchivedSamples() {
       (s.submissionId || '').toLowerCase().includes(q) ||
       (s.customer_name || '').toLowerCase().includes(q) ||
       (s.archive_reason || '').toLowerCase().includes(q) ||
+      formatReasonWithNote(s.archive_reason).toLowerCase().includes(q) ||
       (s.archived_by || '').toLowerCase().includes(q)
     );
   }
@@ -1354,7 +1355,7 @@ function renderArchivedSamples() {
       '<td>' + escHtml(s.customer_name || '—') + '</td>' +
       '<td class="muted">' + (lab ? escHtml(lab.lab_name) : '—') + '</td>' +
       '<td class="muted">' + escHtml(s.test_name || '—') + '</td>' +
-      '<td class="muted" style="font-size:0.78rem;max-width:200px;">' + escHtml(s.archive_reason || '—') + '</td>' +
+      '<td class="muted" style="font-size:0.78rem;max-width:200px;">' + escHtml(formatReasonWithNote(s.archive_reason) || '—') + '</td>' +
       '<td class="muted" style="font-size:0.78rem;">' + escHtml(s.archived_by || '—') + '</td>' +
       '<td class="muted" style="font-size:0.75rem;">' + (s.archived_at ? formatDateTime(s.archived_at) : '—') + '</td>' +
       '<td><button type="button" class="btn btn-secondary btn-sm" onclick="handleRestoreArchived(\'' + escHtml(s.id) + '\')">↻ Restore</button></td>' +
@@ -1395,7 +1396,7 @@ function openReviewPanel(submissionId) {
   if (title) title.textContent = 'Review — ' + submissionId;
 
   // Banner: who returned what and why
-  const reasons = [...new Set(returned.map(s => s.return_reason).filter(Boolean))];
+  const reasons = [...new Set(returned.map(s => formatReasonWithNote(s.return_reason)).filter(Boolean))];
   const returnedBy = [...new Set(returned.map(s => s.returned_by).filter(Boolean))];
   const banner = '<div class="review-alert review-alert-warning">' +
     '<span style="font-size:1.1rem;">↩</span>' +
@@ -1428,7 +1429,7 @@ function openReviewPanel(submissionId) {
       '<div style="display:flex;align-items:center;gap:var(--sp-2);margin-bottom:var(--sp-3);flex-wrap:wrap;">' +
         '<input type="checkbox" class="review-sample-check" checked />' +
         '<strong style="color:var(--clr-primary);font-size:0.85rem;">' + escHtml(s.sampleId || s.id) + '</strong>' +
-        (s.return_reason ? '<span class="badge badge-returned" style="font-size:0.68rem;">' + escHtml(s.return_reason) + '</span>' : '') +
+        (s.return_reason ? '<span class="badge badge-returned" style="font-size:0.68rem;">' + escHtml(formatReasonWithNote(s.return_reason)) + '</span>' : '') +
       '</div>' +
       '<div style="display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-3);margin-bottom:var(--sp-3);">' +
         '<div class="form-group" style="margin:0;"><label class="form-label">Laboratory</label>' +
@@ -1462,17 +1463,18 @@ function openReviewPanel(submissionId) {
   if (footer) {
     footer.innerHTML =
       '<div style="width:100%;display:flex;flex-direction:column;gap:var(--sp-2);">' +
-        '<select id="rec-archive-reason" class="form-control">' +
+        '<select id="rec-archive-reason" class="form-control" onchange="toggleArchiveOtherField()">' +
           '<option value="">Archive reason (only needed for archiving)…</option>' +
           ARCHIVE_REASONS.map(r => '<option value="' + escHtml(r) + '">' + escHtml(r) + '</option>').join('') +
         '</select>' +
-        '<input type="text" id="rec-review-note" class="form-control" placeholder="Optional note for the lab…" />' +
+        '<input type="text" id="rec-review-note" class="form-control" placeholder="Optional note (for lab or archive reason)…" />' +
         '<div style="display:flex;gap:var(--sp-2);flex-wrap:wrap;">' +
           '<button type="button" class="btn btn-primary" id="rec-resubmit-btn" onclick="handleReviewResubmit()">↩ Resubmit Selected</button>' +
           '<button type="button" class="btn btn-secondary" id="rec-archive-btn" style="border-color:#fca5a5;color:#dc2626;" onclick="handleReviewArchive()">🗄️ Archive Selected</button>' +
         '</div>' +
       '</div>';
     footer.style.display = '';
+    toggleArchiveOtherField();
   }
 
   openPanel('rec-review-overlay');
@@ -1657,6 +1659,18 @@ async function handleReviewResubmit() {
   );
 }
 
+/** Update the review note prompt when "Other" is chosen as the archive reason. */
+function toggleArchiveOtherField() {
+  const sel = document.getElementById('rec-archive-reason');
+  const noteInput = document.getElementById('rec-review-note');
+  if (!sel || !noteInput) return;
+  const isOther = sel.value === 'Other (specify in notes)';
+  noteInput.placeholder = isOther
+    ? 'Specify archive reason (required when Other is selected)…'
+    : 'Optional note (for lab or archive reason)…';
+  noteInput.style.borderColor = isOther ? 'var(--clr-danger)' : '';
+}
+
 /** Archive the checked returned samples (closed without analysis). */
 async function handleReviewArchive() {
   if (!activeReviewSubmissionId) return;
@@ -1678,7 +1692,12 @@ async function handleReviewArchive() {
     return;
   }
   const noteInput = document.getElementById('rec-review-note');
-  const note = noteInput ? noteInput.value : '';
+  const note = noteInput ? noteInput.value.trim() : '';
+  if (reason === 'Other (specify in notes)' && !note) {
+    showToast('Please enter a note explaining the archive reason.', 'warning');
+    if (noteInput) noteInput.focus();
+    return;
+  }
 
   showRecConfirm(
     'Archive Samples',
@@ -1959,6 +1978,20 @@ function openRecSubmissionPanel(submissionId) {
           '<div style="font-size:0.75rem;color:var(--txt-secondary);">' +
             '<span><strong>Elements (' + elements.length + '):</strong> ' + escHtml(elementLabels) + '</span>' +
           '</div>' +
+          (isSampleReturned(s) && s.return_reason
+            ? '<div style="margin-top:6px;font-size:0.75rem;color:#b45309;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.25);border-radius:var(--r-sm);padding:4px 8px;">' +
+              '<strong>Returned:</strong> ' + escHtml(formatReasonWithNote(s.return_reason)) +
+              (s.returned_by ? ' · by ' + escHtml(s.returned_by) : '') +
+              (s.returned_at ? ' · ' + formatDateTime(s.returned_at) : '') +
+            '</div>'
+            : '') +
+          (isSampleArchived(s) && s.archive_reason
+            ? '<div style="margin-top:6px;font-size:0.75rem;color:var(--txt-secondary);background:rgba(100,116,139,0.1);border:1px solid rgba(100,116,139,0.25);border-radius:var(--r-sm);padding:4px 8px;">' +
+              '<strong>Archived:</strong> ' + escHtml(formatReasonWithNote(s.archive_reason)) +
+              (s.archived_by ? ' · by ' + escHtml(s.archived_by) : '') +
+              (s.archived_at ? ' · ' + formatDateTime(s.archived_at) : '') +
+            '</div>'
+            : '') +
         '</div>' +
       '</div>' +
     '</div>';
