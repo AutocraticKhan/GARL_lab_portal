@@ -2852,6 +2852,10 @@ function applyMUDefaultRSD() {
   let filled = 0;
   activeMUCells.forEach(function(cell, idx) {
     if (!cell.input) return;
+    const row = activeMURows[idx];
+    // Only give an RSD to rows that have a valid numeric Instrument Reading.
+    // Skip BDL (Below Detection Limit) and empty rows where rawValue is null.
+    if (!row || row.rawValue === null || row.rawValue === undefined) return;
     const val = lo === hi ? lo : Math.round((lo + Math.random() * (hi - lo)) * 100) / 100;
     cell.input.value = String(val);
     updateMUReportRow(idx);
