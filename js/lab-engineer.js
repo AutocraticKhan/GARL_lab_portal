@@ -2681,12 +2681,21 @@ function applyReportCustomerIdColumn(include) {
   });
 }
 
-function printReport() {
+async function printReport() {
   const source = document.getElementById('report-print-source');
   if (!source) { showToast('No report to print. Please open the report form first.', 'warning'); return; }
 
   const reportContainer = source.firstElementChild;
   if (!reportContainer) { showToast('No report content found.', 'warning'); return; }
+
+  // Also save the report data to the database so the report is stored
+  // online when the PDF is printed/saved. Printing is not blocked if
+  // the save fails — saveReportDataToSupabase shows its own toast.
+  try {
+    await saveReportDataToSupabase();
+  } catch (err) {
+    console.warn('[LAB] Could not save report to DB before printing:', err.message);
+  }
 
   const clone = reportContainer.cloneNode(true);
 
