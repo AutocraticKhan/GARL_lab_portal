@@ -51,9 +51,18 @@ button:hover,a.button:hover{filter:brightness(.96)}
 .table-wrap{overflow-x:auto;border:1px solid #aeb8bd}
 table{width:100%;border-collapse:collapse;min-width:680px}
 th{background:#f7f9fa;color:#596a80;font:700 10.5px Georgia,serif;letter-spacing:.03em;text-align:left;padding:7px 8px;border-bottom:1px solid #9ba6ad;white-space:nowrap}
-td{padding:6px 8px;border-bottom:1px solid #d9dfe3;vertical-align:top;font-size:11.5px}
+th.num{text-align:center}
+th.right,td.right{text-align:right}
+td{padding:6px 8px;border-bottom:1px solid #d9dfe3;vertical-align:middle;font-size:11.5px}
 tbody tr:last-child td{border-bottom:0}
 tbody tr:hover{background:#fbfdfc}
+tfoot td{background:#f4f7f6;border-top:1.5px solid #9ba6ad;font-weight:700;color:#172c27;padding:6px 8px;font-size:11.5px}
+.summary-table{table-layout:fixed}
+.summary-table th,.summary-table td{overflow:hidden;text-overflow:ellipsis}
+.sample-subrow td{background:#f9fbfa;padding:4px 10px 6px 20px;border-bottom:1px solid #cbd4d9;white-space:normal}
+.subrow-label{font-size:10px;font-weight:700;color:#526477;margin-right:6px;text-transform:uppercase;letter-spacing:.03em}
+.zero{color:#aeb8c4;font-weight:400}
+.nonzero{color:#172c27;font-weight:700}
 .num{text-align:center;font-variant-numeric:tabular-nums;white-space:nowrap}
 .nowrap{white-space:nowrap}
 .analyst{font-weight:700;color:#243b34}
@@ -63,7 +72,7 @@ tbody tr:hover{background:#fbfdfc}
 .progress{background:var(--blue-bg);color:var(--blue)}
 .stale{background:var(--red-bg);color:var(--red)}
 .current{background:var(--amber-bg);color:var(--amber)}
-.seq-list{font-family:Georgia,serif;font-size:11px;color:#243b34;line-height:1.45}
+ .seq-list{display:inline;font-family:Georgia,serif;font-size:11px;color:#243b34;line-height:1.45}
 .seq-item{display:inline-block;background:#f7faf9;border:1px solid #d6dfe0;border-radius:2px;padding:1px 5px;margin:1px 3px 1px 0}
 .report-id{font-family:Georgia,serif;color:#244f42;font-weight:700}
 .footnote{border-top:1px solid #d6dddf;margin-top:14px;padding-top:8px;color:#526477;font-size:10.5px;line-height:1.45}
@@ -110,7 +119,9 @@ tbody tr:hover{background:#fbfdfc}
  thead{display:table-header-group}
  tr{break-inside:avoid}
  th{font-size:7.5pt;padding:4px 5px}
- td{font-size:7.5pt;padding:3.5px 5px}
+ td,tfoot td{font-size:7.5pt;padding:3.5px 5px}
+ .sample-subrow td{padding:2.5px 5px 3.5px 12px}
+ .subrow-label{font-size:6.5pt}
  .seq-list{font-size:7.5pt;line-height:1.3}
  .seq-item{padding:0 3px;margin:0 2px 1px 0}
  .pill{font-size:7pt;padding:1px 5px}
@@ -184,7 +195,16 @@ tbody tr:hover{background:#fbfdfc}
       <h2>1. Analyst progress summary</h2>
       <span class="sub">Selected range totals per analyst · sequential sample IDs are grouped into ranges.</span>
     </div>
-    <div class="table-wrap"><table id="analystTable">
+    <div class="table-wrap"><table id="analystTable" class="summary-table">
+      <colgroup>
+        <col style="width:26%">
+        <col style="width:11%">
+        <col style="width:11%">
+        <col style="width:10%">
+        <col style="width:12%">
+        <col style="width:9%">
+        <col style="width:21%">
+      </colgroup>
       <thead>
         <tr>
           <th>Analyst</th>
@@ -193,11 +213,11 @@ tbody tr:hover{background:#fbfdfc}
           <th class="num">Received</th>
           <th class="num">Inst. Analysed</th>
           <th class="num">Reports</th>
-          <th>Last Activity</th>
-          <th>Preprocessed Sample IDs</th>
+          <th class="right">Last Activity</th>
         </tr>
       </thead>
       <tbody></tbody>
+      <tfoot></tfoot>
     </table></div>
   </section>
 
@@ -540,19 +560,50 @@ function renderSummary() {
     if (ts && ts > e.last) e.last = ts;
   });
 
-  $('analystTable').querySelector('tbody').innerHTML = order.map(id => {
-    const e = byId[id];
-    return `<tr>
+  const sorted = order.map(id => byId[id]).sort((a, b) => {
+    const scoreA = a.samples.size + a.instCount + a.reportCount;
+    const scoreB = b.samples.size + b.instCount + b.reportCount;
+    if (scoreB !== scoreA) return scoreB - scoreA;
+    return a.name.localeCompare(b.name);
+  });
+
+  const numCell = v => `<td class="num ${v > 0 ? 'nonzero' : 'zero'}">${v}</td>`;
+  const totals = { prep: 0, inprog: 0, recv: 0, inst: 0, rep: 0 };
+
+  const bodyHtml = sorted.map(e => {
+    totals.prep += e.samples.size;
+    totals.inprog += e.inprog;
+    totals.recv += e.recv;
+    totals.inst += e.instCount;
+    totals.rep += e.reportCount;
+    const mainRow = `<tr>
       <td class="analyst nowrap">${esc(e.name)}</td>
-      <td class="num">${e.samples.size}</td>
-      <td class="num">${e.inprog}</td>
-      <td class="num">${e.recv}</td>
-      <td class="num">${e.instCount}</td>
-      <td class="num">${e.reportCount}</td>
-      <td class="nowrap">${fmt(e.last)}</td>
-      <td>${renderSampleSeqHtml([...e.samples])}</td>
+      ${numCell(e.samples.size)}
+      ${numCell(e.inprog)}
+      ${numCell(e.recv)}
+      ${numCell(e.instCount)}
+      ${numCell(e.reportCount)}
+      <td class="nowrap right ${e.last ? '' : 'muted'}">${fmt(e.last)}</td>
     </tr>`;
-  }).join('') || `<tr><td colspan="8" class="empty">No analyst activity found in the selected date range.</td></tr>`;
+    const subRow = e.samples.size > 0
+      ? `<tr class="sample-subrow"><td colspan="7"><span class="subrow-label">Preprocessed Sample IDs:</span>${renderSampleSeqHtml([...e.samples])}</td></tr>`
+      : '';
+    return mainRow + subRow;
+  }).join('');
+
+  const tbl = $('analystTable');
+  tbl.querySelector('tbody').innerHTML = bodyHtml || `<tr><td colspan="7" class="empty">No analyst activity found in the selected date range.</td></tr>`;
+  tbl.querySelector('tfoot').innerHTML = sorted.length
+    ? `<tr>
+        <td>Total (${sorted.length} analysts)</td>
+        <td class="num">${totals.prep}</td>
+        <td class="num">${totals.inprog}</td>
+        <td class="num">${totals.recv}</td>
+        <td class="num">${totals.inst}</td>
+        <td class="num">${totals.rep}</td>
+        <td class="right muted">—</td>
+      </tr>`
+    : '';
 }
 
 /**
