@@ -4513,6 +4513,18 @@ function buildDetailedReportPayload() {
       is_stale: !!r.is_stale,
     }));
 
+  const completedSamples = completed.map(s => {
+    const claim = claimsBySample.get(s.id);
+    const u = instBySample.get(s.id);
+    return {
+      sample_id: s.sample_number || s.id,
+      completed_at: s.completed_at || '',
+      claim_analyst_id: claim && analystIds.has(claim.analyst_id) ? claim.analyst_id : 'untracked',
+      inst_analyst_id: u && u.status === 'completed' && analystIds.has(u.analyst_id) ? u.analyst_id : null,
+      inst_completed_at: (u && u.completed_at) || s.completed_at || '',
+    };
+  });
+
   const lab = getLab(engSession.lab_id);
   return {
     generated_at: new Date().toISOString(),
@@ -4523,6 +4535,7 @@ function buildDetailedReportPayload() {
     summary,
     instrumentSummary,
     analysts: analysts.map(a => ({ id: a.id, name: a.full_name || a.username || '—' })),
+    completedSamples,
     assignments,
     instrumentUsages,
     savedReports,
