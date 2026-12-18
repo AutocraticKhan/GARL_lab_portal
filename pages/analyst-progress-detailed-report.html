@@ -163,12 +163,8 @@ tfoot td{background:#f4f7f6;border-top:1.5px solid #9ba6ad;font-weight:700;color
 
   <section class="kpis" aria-label="Summary metrics">
     <div class="kpi range"><span>PREPROCESSED (RANGE)</span><strong id="kCompleted">0</strong><small id="kActiveSub">0/0 active analysts</small></div>
-    <div class="kpi range"><span>TOP PREP ANALYST</span><strong class="text-kpi" id="kTop">—</strong><small id="kTopSub">0 samples</small></div>
     <div class="kpi range"><span>PREPROCESSING NOW</span><strong id="kLive">0</strong><small>In progress across lab</small></div>
-    <div class="kpi"><span>SAVED REPORTS (RANGE)</span><strong id="kReports">0</strong><small id="kStaleSub">0 needing rework</small></div>
     <div class="kpi range"><span>INSTRUMENT ANALYSES</span><strong id="kInstCompleted">0</strong><small id="kInstActiveSub">0/0 active analysts</small></div>
-    <div class="kpi range"><span>TOP ANALYST (INSTRUMENT)</span><strong class="text-kpi" id="kInstTop">—</strong><small id="kInstTopSub">0 samples</small></div>
-    <div class="kpi range"><span>TOP OF MONTH (INSTRUMENT)</span><strong class="text-kpi" id="kInstTopMonth">—</strong><small id="kInstTopMonthSub">0 samples this month</small></div>
     <div class="kpi"><span>LAB ANALYSTS / CLAIMED</span><strong id="kAnalysts">0</strong><small id="kSamplesSub">0 distinct prep samples</small></div>
   </section>
 
@@ -476,7 +472,6 @@ function getRangeSavedReports() {
 /** Populate masthead meta + KPIs for the active range. */
 function renderMetaAndKpis() {
   const { summary: s, instSummary: inst } = computeMetricsForRange();
-  const rangeReports = getRangeSavedReports();
   const rangeAssignments = getRangeAssignments();
   const rangeLabel = (activeFrom || activeTo)
     ? `${activeFrom || 'the beginning'} → ${activeTo || 'today'}`
@@ -494,20 +489,10 @@ function renderMetaAndKpis() {
 
   $('kCompleted').textContent = s.completed_in_range ?? 0;
   $('kActiveSub').textContent = `${s.active_analysts ?? 0}/${s.total_analysts ?? 0} active analysts`;
-  $('kTop').textContent = s.top_analyst || '—';
-  $('kTopSub').textContent = `${s.top_analyst_count ?? 0} sample(s) preprocessed`;
   $('kLive').textContent = s.in_progress_now ?? 0;
-
-  const staleCount = rangeReports.filter(x => x.is_stale).length;
-  $('kReports').textContent = rangeReports.length;
-  $('kStaleSub').textContent = `${staleCount} needing rework`;
 
   $('kInstCompleted').textContent = inst.completed_in_range ?? 0;
   $('kInstActiveSub').textContent = `${inst.active_analysts ?? 0}/${inst.total_analysts ?? 0} active analysts`;
-  $('kInstTop').textContent = inst.top_analyst || '—';
-  $('kInstTopSub').textContent = `${inst.top_analyst_count ?? 0} sample(s) analysed`;
-  $('kInstTopMonth').textContent = inst.top_analyst_month || '—';
-  $('kInstTopMonthSub').textContent = `${inst.top_analyst_month_count ?? 0} sample(s) this month`;
 
   $('kAnalysts').textContent = (payload.analysts || []).length;
   $('kSamplesSub').textContent = `${unique(rangeAssignments.map(x => x.sample_id)).length} distinct prep samples`;
