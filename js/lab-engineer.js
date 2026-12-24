@@ -728,9 +728,13 @@ async function openSubmissionPanel(submissionId) {
         };
         const kv = function(label, valHtml, opts) {
           opts = opts || {};
-          return '<div style="min-width:0;' + (opts.full ? 'grid-column:1/-1;' : '') + '" title="' + escAttr(opts.title || '') + '">' +
+          const titleAttr = opts.wrap ? '' : ' title="' + escAttr(opts.title || '') + '"';
+          const valStyle = opts.wrap
+            ? 'white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;line-height:1.45;'
+            : 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+          return '<div style="min-width:0;' + (opts.full ? 'grid-column:1/-1;' : '') + '"' + titleAttr + '>' +
             '<div style="font-size:0.62rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--txt-muted);">' + label + '</div>' +
-            '<div style="font-size:0.8rem;font-weight:600;color:var(--txt-main);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + valHtml + '</div>' +
+            '<div style="font-size:0.8rem;font-weight:600;color:var(--txt-main);' + valStyle + '">' + valHtml + '</div>' +
           '</div>';
         };
         const headChips =
@@ -745,7 +749,7 @@ async function openSubmissionPanel(submissionId) {
           kv('CNIC', escAttr(firstSample?.cnic || '—'), { title: firstSample?.cnic || '' }) +
           kv('Sample Location', escAttr(firstSample?.sample_location || '—'), { title: firstSample?.sample_location || '' }) +
           kv('Address', escAttr(addrInfo.address || '—'), { full: true, title: addrInfo.address || '' }) +
-          kv('Note', escAttr(addrInfo.note || '—'), { full: true, title: addrInfo.note || '' });
+          kv('Note', escAttr(addrInfo.note || '—'), { full: true, wrap: true });
         return '<div style="margin-bottom:var(--sp-3);padding:var(--sp-3) var(--sp-4);background:linear-gradient(135deg,#f8fafc,#eef2ff);border-radius:var(--r-lg);border:1px solid var(--clr-border);">' +
           '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-bottom:8px;margin-bottom:8px;border-bottom:1px dashed #cbd5e1;">' +
             '<div style="display:flex;align-items:baseline;gap:8px;min-width:0;">' +
