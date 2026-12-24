@@ -9,11 +9,35 @@ let adminSession = null;
 async function initAdmin() {
   adminSession = requireAuth('admin');
   if (!adminSession) return;
-  await initDB();
+
   renderSidebarUser();
-  wireLogout();
-  switchTab('tab-users');
-  wireAdminEvents();
+  if (window.GARLLoader) {
+    GARLLoader.renderTableSkeleton('users-tbody', 6, 7);
+    GARLLoader.show({
+      title: 'Admin Command Center',
+      subtitle: 'Synchronizing users, labs & sample records…',
+      status: 'Verifying database connection…',
+    });
+  }
+
+  try {
+    await initDB({
+      onProgress: (done, total, label) => {
+        if (window.GARLLoader) GARLLoader.setProgress(done, total, label);
+      },
+    });
+    renderSidebarUser();
+    wireLogout();
+    switchTab('tab-users');
+    wireAdminEvents();
+    if (window.GARLLoader) {
+      GARLLoader.reveal('tab-users');
+      GARLLoader.hide({ doneText: 'Dashboard ready' });
+    }
+  } catch (err) {
+    console.error('[ADMIN] Init failed:', err);
+    if (window.GARLLoader) GARLLoader.error(err.message);
+  }
 }
 
 // ── Tab switching ─────────────────────────────────────────────

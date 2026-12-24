@@ -693,3 +693,220 @@ if (document.readyState === 'loading') {
 } else {
   initMobileNav();
 }
+
+// ── Hybrid Branded Splash Overlay + Skeleton Reveal Helper ────
+(function () {
+  const OVERLAY_ID = 'garl-loader-overlay';
+  const MIN_DISPLAY_MS = 0;
+  let shownAt = 0;
+  let hideTimer = null;
+  let currentPct = 0;
+
+  function resolveLogoPath() {
+    const p = (window.location.pathname || '').replace(/\\/g, '/');
+    return p.includes('/pages/') ? '../logo/logo.png' : 'logo/logo.png';
+  }
+
+  function ensureOverlay() {
+    let el = document.getElementById(OVERLAY_ID);
+    if (el) return el;
+
+    el = document.createElement('div');
+    el.id = OVERLAY_ID;
+    el.className = 'garl-loader-overlay';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    el.innerHTML = [
+      '<div class="garl-loader-card">',
+      '  <div class="garl-orbital-stage" aria-hidden="true">',
+      '    <div class="garl-orbital-aura"></div>',
+      '    <div class="garl-orbital-ring garl-orbital-ring--outer">',
+      '      <span class="garl-orbit-node garl-orbit-node--1">Au</span>',
+      '      <span class="garl-orbit-node garl-orbit-node--2">Si</span>',
+      '      <span class="garl-orbit-node garl-orbit-node--3">Fe</span>',
+      '      <span class="garl-orbit-node garl-orbit-node--4">Cu</span>',
+      '    </div>',
+      '    <div class="garl-orbital-ring garl-orbital-ring--mid">',
+      '      <span class="garl-orbit-node garl-orbit-node--inner"></span>',
+      '    </div>',
+      '    <div class="garl-orbital-ring garl-orbital-ring--tilt"></div>',
+      '    <div class="garl-orbital-core">',
+      '      <img src="' + resolveLogoPath() + '" alt="GARL" />',
+      '      <span class="garl-orbital-check">✓</span>',
+      '    </div>',
+      '  </div>',
+      '  <div class="garl-loader-title" id="garl-loader-title">Geoscience Advanced Research Laboratories</div>',
+      '  <div class="garl-loader-subtitle" id="garl-loader-subtitle">Synchronizing laboratory workspace…</div>',
+      '  <div class="garl-loader-progress-wrap">',
+      '    <div class="garl-loader-meta">',
+      '      <span class="garl-loader-status">',
+      '        <span class="garl-loader-dot"></span>',
+      '        <span id="garl-loader-status-text">Establishing secure connection…</span>',
+      '      </span>',
+      '      <span class="garl-loader-pct" id="garl-loader-pct">4%</span>',
+      '    </div>',
+      '    <div class="garl-loader-track">',
+      '      <div class="garl-loader-bar" id="garl-loader-bar"></div>',
+      '    </div>',
+      '    <div class="garl-loader-chips" id="garl-loader-chips">',
+      '      <span class="garl-loader-chip" data-chip="connection">Link</span>',
+      '      <span class="garl-loader-chip" data-chip="directory">Staff & Labs</span>',
+      '      <span class="garl-loader-chip" data-chip="samples">Samples</span>',
+      '      <span class="garl-loader-chip" data-chip="reports">Reports</span>',
+      '      <span class="garl-loader-chip" data-chip="analysis">Analytics</span>',
+      '    </div>',
+      '  </div>',
+      '  <div class="garl-loader-error-box" id="garl-loader-error-box">',
+      '    <strong>Unable to load workspace</strong>',
+      '    <p id="garl-loader-error-msg" style="margin:6px 0 0;"></p>',
+      '    <button type="button" class="btn btn-primary btn-sm garl-loader-retry" onclick="location.reload()">↻ Retry Connection</button>',
+      '  </div>',
+      '</div>',
+    ].join('\n');
+
+    document.body.appendChild(el);
+    return el;
+  }
+
+  function markChip(chipKey) {
+    if (!chipKey) return;
+    const chip = document.querySelector('#garl-loader-chips [data-chip="' + chipKey + '"]');
+    if (chip) chip.classList.add('is-loaded');
+  }
+
+  function updateChipFromLabel(label) {
+    if (!label) return;
+    const l = label.toLowerCase();
+    if (l.includes('connect') || l.includes('system')) markChip('connection');
+    if (l.includes('user') || l.includes('lab') || l.includes('test')) markChip('directory');
+    if (l.includes('sample') || l.includes('submission') || l.includes('analyst')) markChip('samples');
+    if (l.includes('report')) markChip('reports');
+    if (l.includes('instrument') || l.includes('uncertainty') || l.includes('mass') || l.includes('event')) markChip('analysis');
+  }
+
+  function setProgress(completed, total, statusText) {
+    ensureOverlay();
+    const safeTotal = Math.max(1, Number(total) || 1);
+    const ratio = Math.min(1, Math.max(0, (Number(completed) || 0) / safeTotal));
+    const pct = Math.max(currentPct, Math.round(ratio * 100));
+    currentPct = Math.min(100, pct);
+
+    const bar = document.getElementById('garl-loader-bar');
+    const pctEl = document.getElementById('garl-loader-pct');
+    const statusEl = document.getElementById('garl-loader-status-text');
+
+    if (bar) bar.style.width = currentPct + '%';
+    if (pctEl) pctEl.textContent = currentPct + '%';
+    if (statusEl && statusText) statusEl.textContent = statusText;
+    updateChipFromLabel(statusText);
+  }
+
+  function show(options) {
+    const opts = options || {};
+    if (hideTimer) {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+
+    const overlay = ensureOverlay();
+    overlay.classList.remove('is-leaving', 'is-done', 'is-error');
+    currentPct = opts.initialPct != null ? opts.initialPct : 6;
+
+    const titleEl = document.getElementById('garl-loader-title');
+    const subEl = document.getElementById('garl-loader-subtitle');
+    const statusEl = document.getElementById('garl-loader-status-text');
+    const bar = document.getElementById('garl-loader-bar');
+    const pctEl = document.getElementById('garl-loader-pct');
+
+    if (titleEl && opts.title) titleEl.textContent = opts.title;
+    if (subEl && opts.subtitle) subEl.textContent = opts.subtitle;
+    if (statusEl && opts.status) statusEl.textContent = opts.status;
+    if (bar) bar.style.width = currentPct + '%';
+    if (pctEl) pctEl.textContent = currentPct + '%';
+
+    overlay.querySelectorAll('.garl-loader-chip').forEach(c => c.classList.remove('is-loaded'));
+    if (opts.status) updateChipFromLabel(opts.status);
+
+    // Force reflow so transition always plays cleanly
+    void overlay.offsetWidth;
+    overlay.classList.add('is-visible');
+    shownAt = Date.now();
+  }
+
+  function hide(options) {
+    const overlay = document.getElementById(OVERLAY_ID);
+    if (!overlay) return;
+    const opts = options || {};
+
+    const elapsed = Date.now() - shownAt;
+    const waitMs = Math.max(0, MIN_DISPLAY_MS - elapsed);
+
+    const finalize = () => {
+      const bar = document.getElementById('garl-loader-bar');
+      const pctEl = document.getElementById('garl-loader-pct');
+      const statusEl = document.getElementById('garl-loader-status-text');
+
+      if (bar) bar.style.width = '100%';
+      if (pctEl) pctEl.textContent = '100%';
+      if (statusEl) statusEl.textContent = opts.doneText || 'Workspace ready';
+      overlay.querySelectorAll('.garl-loader-chip').forEach(c => c.classList.add('is-loaded'));
+      overlay.classList.add('is-done');
+
+      hideTimer = setTimeout(() => {
+        overlay.classList.add('is-leaving');
+        overlay.classList.remove('is-visible');
+        hideTimer = setTimeout(() => {
+          overlay.remove();
+          hideTimer = null;
+          currentPct = 0;
+        }, 220);
+      }, opts.celebrateMs != null ? opts.celebrateMs : 0);
+    };
+
+    if (waitMs > 0) {
+      hideTimer = setTimeout(finalize, waitMs);
+    } else {
+      finalize();
+    }
+  }
+
+  function error(message) {
+    const overlay = ensureOverlay();
+    if (hideTimer) {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+    overlay.classList.remove('is-done', 'is-leaving');
+    overlay.classList.add('is-visible', 'is-error');
+    const msgEl = document.getElementById('garl-loader-error-msg');
+    if (msgEl) msgEl.textContent = message || 'Could not reach the laboratory database. Please check your connection and try again.';
+  }
+
+  function renderTableSkeleton(target, colCount, rowCount) {
+    const tbody = typeof target === 'string' ? document.getElementById(target) : target;
+    if (!tbody) return;
+    const cols = Math.max(1, Number(colCount) || 6);
+    const rows = Math.max(1, Number(rowCount) || 6);
+    const widths = ['garl-skeleton-bar--md', 'garl-skeleton-bar--lg', 'garl-skeleton-bar--sm', 'garl-skeleton-bar--md', 'garl-skeleton-bar--pill garl-skeleton-bar--sm', 'garl-skeleton-bar--xs'];
+    let html = '';
+    for (let r = 0; r < rows; r++) {
+      html += '<tr class="garl-skeleton-row" aria-hidden="true">';
+      for (let c = 0; c < cols; c++) {
+        const cls = widths[(r + c) % widths.length];
+        html += '<td><span class="garl-skeleton-bar ' + cls + '" style="animation-delay:' + ((r * 80) + (c * 35)) + 'ms;"></span></td>';
+      }
+      html += '</tr>';
+    }
+    tbody.innerHTML = html;
+  }
+
+  function reveal(target) {
+    const el = typeof target === 'string' ? document.getElementById(target) : target;
+    if (!el) return;
+    el.classList.remove('garl-reveal-in');
+    void el.offsetWidth;
+    el.classList.add('garl-reveal-in');
+  }
+
+  window.GARLLoader = { show, setProgress, hide, error, renderTableSkeleton, reveal };
+})();

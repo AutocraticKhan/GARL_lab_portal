@@ -1693,3 +1693,477 @@ tr.needs-review-row td:first-child {
 @media (prefers-reduced-motion: reduce) {
   .notice-popup { transition: none; }
 }
+
+/* ════════════════════════════════════════════════════════════
+   GARL Hybrid Branded Splash Overlay + Skeleton Reveal System
+   ════════════════════════════════════════════════════════════ */
+
+.garl-loader-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-5);
+  background:
+    radial-gradient(circle at 20% 20%, rgba(6, 182, 212, 0.14), transparent 45%),
+    radial-gradient(circle at 80% 78%, rgba(15, 118, 110, 0.12), transparent 48%),
+    radial-gradient(circle at 50% 45%, rgba(2, 132, 199, 0.08), transparent 60%),
+    rgba(248, 250, 252, 0.90);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+.garl-loader-overlay.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.garl-loader-overlay.is-leaving {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.garl-loader-card {
+  position: relative;
+  width: min(440px, 100%);
+  padding: 36px 32px 30px;
+  border-radius: 24px;
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow:
+    0 24px 60px -15px rgba(15, 23, 42, 0.14),
+    0 0 0 1px rgba(2, 132, 199, 0.09),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  text-align: center;
+  overflow: hidden;
+  transform: translateY(12px) scale(0.97);
+  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.4s ease;
+}
+
+.garl-loader-overlay.is-visible .garl-loader-card {
+  transform: translateY(0) scale(1);
+}
+
+.garl-loader-overlay.is-leaving .garl-loader-card {
+  transform: translateY(-10px) scale(1.02);
+}
+
+/* Soft sweeping top sheen inside the card */
+.garl-loader-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -100%;
+  width: 60%;
+  height: 3px;
+  background: linear-gradient(90deg, transparent, #06b6d4, #0284c7, #0f766e, transparent);
+  animation: garlTopSweep 2.2s ease-in-out infinite;
+}
+
+.garl-loader-overlay.is-done .garl-loader-card::before {
+  left: 0;
+  width: 100%;
+  background: linear-gradient(90deg, #0284c7, #06b6d4, #10b981);
+  animation: none;
+}
+
+/* Ambient pulsing halo behind orbital */
+.garl-orbital-stage {
+  position: relative;
+  width: 152px;
+  height: 152px;
+  margin: 0 auto 22px;
+  display: grid;
+  place-items: center;
+}
+
+.garl-orbital-aura {
+  position: absolute;
+  inset: 14px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(6, 182, 212, 0.28) 0%, rgba(2, 132, 199, 0.08) 55%, transparent 72%);
+  animation: garlAuraPulse 2.8s ease-in-out infinite;
+}
+
+.garl-orbital-ring {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.garl-orbital-ring--outer {
+  inset: 0;
+  border: 1.5px solid rgba(2, 132, 199, 0.22);
+  border-top-color: #0284c7;
+  border-right-color: rgba(6, 182, 212, 0.65);
+  animation: garlOrbitSpin 8s linear infinite;
+}
+
+.garl-orbital-ring--mid {
+  inset: 14px;
+  border: 1.5px dashed rgba(15, 118, 110, 0.32);
+  border-bottom-color: #06b6d4;
+  animation: garlOrbitSpinRev 5.5s linear infinite;
+}
+
+.garl-orbital-ring--tilt {
+  inset: 22px;
+  border: 1px solid rgba(6, 182, 212, 0.32);
+  transform: rotateX(62deg) rotateZ(20deg);
+  animation: garlTiltOrbit 4.2s linear infinite;
+}
+
+/* Orbiting geochemical element pills */
+.garl-orbit-node {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 0.6rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: #ffffff;
+  background: linear-gradient(135deg, #0284c7, #0f766e);
+  box-shadow: 0 0 12px rgba(6, 182, 212, 0.55), 0 2px 6px rgba(15, 23, 42, 0.16);
+}
+
+.garl-orbit-node--1 { top: -11px; left: 50%; transform: translateX(-50%); }
+.garl-orbit-node--2 { bottom: -11px; left: 50%; transform: translateX(-50%); background: linear-gradient(135deg, #06b6d4, #0284c7); }
+.garl-orbit-node--3 { top: 50%; right: -12px; transform: translateY(-50%); background: linear-gradient(135deg, #0f766e, #06b6d4); }
+.garl-orbit-node--4 { top: 50%; left: -12px; transform: translateY(-50%); background: linear-gradient(135deg, #0369a1, #06b6d4); }
+
+.garl-orbit-node--inner {
+  min-width: 9px;
+  height: 9px;
+  padding: 0;
+  top: -4px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #06b6d4;
+  box-shadow: 0 0 10px rgba(6, 182, 212, 0.85);
+}
+
+/* Central Logo Core */
+.garl-orbital-core {
+  position: relative;
+  z-index: 2;
+  width: 78px;
+  height: 78px;
+  border-radius: 22px;
+  display: grid;
+  place-items: center;
+  background: #ffffff;
+  border: 1px solid rgba(2, 132, 199, 0.16);
+  box-shadow:
+    0 12px 28px -8px rgba(2, 132, 199, 0.25),
+    0 2px 6px rgba(15, 23, 42, 0.06);
+  transition: transform 0.35s ease, box-shadow 0.35s ease, border-color 0.35s ease;
+}
+
+.garl-orbital-core img {
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+  border-radius: 10px;
+  transition: opacity 0.25s ease, transform 0.3s ease;
+}
+
+.garl-orbital-check {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 2rem;
+  font-weight: 800;
+  color: #10b981;
+  opacity: 0;
+  transform: scale(0.5);
+  transition: opacity 0.28s ease, transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.garl-loader-overlay.is-done .garl-orbital-core {
+  border-color: rgba(16, 185, 129, 0.45);
+  box-shadow: 0 0 0 8px rgba(16, 185, 129, 0.12), 0 12px 30px -8px rgba(16, 185, 129, 0.32);
+  transform: scale(1.05);
+}
+
+.garl-loader-overlay.is-done .garl-orbital-core img {
+  opacity: 0;
+  transform: scale(0.6);
+}
+
+.garl-loader-overlay.is-done .garl-orbital-check {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.garl-loader-title {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--txt-main);
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+}
+
+.garl-loader-subtitle {
+  margin-top: 4px;
+  font-size: 0.78rem;
+  color: var(--txt-muted);
+  font-weight: 500;
+}
+
+/* Progress track */
+.garl-loader-progress-wrap {
+  margin-top: 22px;
+}
+
+.garl-loader-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+  font-size: 0.74rem;
+}
+
+.garl-loader-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--txt-secondary);
+  font-weight: 500;
+  text-align: left;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.garl-loader-dot {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: #06b6d4;
+  box-shadow: 0 0 8px rgba(6, 182, 212, 0.75);
+  animation: garlDotPulse 1.35s ease-in-out infinite;
+}
+
+.garl-loader-overlay.is-done .garl-loader-dot {
+  background: #10b981;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.75);
+  animation: none;
+}
+
+.garl-loader-pct {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: var(--clr-primary);
+  flex-shrink: 0;
+}
+
+.garl-loader-overlay.is-done .garl-loader-pct {
+  color: #10b981;
+}
+
+.garl-loader-track {
+  position: relative;
+  height: 7px;
+  width: 100%;
+  border-radius: var(--r-full);
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.garl-loader-bar {
+  position: relative;
+  height: 100%;
+  width: 4%;
+  border-radius: var(--r-full);
+  background: linear-gradient(90deg, #0284c7 0%, #06b6d4 52%, #0f766e 100%);
+  transition: width 0.32s cubic-bezier(0.22, 1, 0.36, 1), background 0.3s ease;
+  overflow: hidden;
+}
+
+.garl-loader-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.45) 50%, transparent 100%);
+  animation: garlBarSheen 1.4s ease-in-out infinite;
+}
+
+.garl-loader-overlay.is-done .garl-loader-bar {
+  background: linear-gradient(90deg, #0284c7 0%, #06b6d4 45%, #10b981 100%);
+}
+
+.garl-loader-overlay.is-done .garl-loader-bar::after {
+  animation: none;
+  opacity: 0;
+}
+
+/* Error recovery state */
+.garl-loader-error-box {
+  display: none;
+  margin-top: 18px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.garl-loader-overlay.is-error .garl-loader-error-box {
+  display: block;
+}
+
+.garl-loader-overlay.is-error .garl-loader-progress-wrap {
+  display: none;
+}
+
+.garl-loader-overlay.is-error .garl-orbital-ring--outer,
+.garl-loader-overlay.is-error .garl-orbital-ring--mid,
+.garl-loader-overlay.is-error .garl-orbital-ring--tilt {
+  animation-play-state: paused;
+  border-color: rgba(239, 68, 68, 0.3);
+}
+
+.garl-loader-retry {
+  margin-top: 12px;
+  width: 100%;
+}
+
+/* ── Element badge chip strip under progress bar ──────────── */
+.garl-loader-chips {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 18px;
+}
+
+.garl-loader-chip {
+  font-size: 0.65rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--txt-muted);
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  padding: 3px 9px;
+  border-radius: 999px;
+  transition: all 0.28s ease;
+}
+
+.garl-loader-chip.is-loaded {
+  color: #0f766e;
+  background: rgba(20, 184, 166, 0.12);
+  border-color: rgba(20, 184, 166, 0.32);
+}
+
+/* ── Shimmer Skeleton Rows & Smooth Reveal ────────────────── */
+.garl-skeleton-row td {
+  padding: 14px 16px !important;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: middle;
+}
+
+.garl-skeleton-bar {
+  display: block;
+  height: 12px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #e2e8f0 0%, #f1f5f9 45%, #f8fafc 55%, #e2e8f0 100%);
+  background-size: 220% 100%;
+  animation: garlShimmer 1.45s ease-in-out infinite;
+}
+
+.garl-skeleton-bar--pill {
+  height: 20px;
+  border-radius: 999px;
+}
+
+.garl-skeleton-bar--sm { width: 46%; }
+.garl-skeleton-bar--md { width: 72%; }
+.garl-skeleton-bar--lg { width: 92%; }
+.garl-skeleton-bar--xs { width: 32%; min-width: 34px; }
+
+.garl-reveal-in {
+  animation: garlRevealUp 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* ── Keyframes ────────────────────────────────────────────── */
+@keyframes garlOrbitSpin {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+
+@keyframes garlOrbitSpinRev {
+  from { transform: rotate(360deg); }
+  to   { transform: rotate(0deg); }
+}
+
+@keyframes garlTiltOrbit {
+  0%   { transform: rotateX(64deg) rotateZ(0deg); }
+  100% { transform: rotateX(64deg) rotateZ(360deg); }
+}
+
+@keyframes garlAuraPulse {
+  0%, 100% { transform: scale(0.92); opacity: 0.7; }
+  50%      { transform: scale(1.12); opacity: 1; }
+}
+
+@keyframes garlDotPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50%      { transform: scale(1.45); opacity: 0.55; }
+}
+
+@keyframes garlBarSheen {
+  from { transform: translateX(-100%); }
+  to   { transform: translateX(100%); }
+}
+
+@keyframes garlTopSweep {
+  0%   { left: -65%; }
+  100% { left: 105%; }
+}
+
+@keyframes garlShimmer {
+  0%   { background-position: 200% 0; }
+  100% { background-position: -20% 0; }
+}
+
+@keyframes garlRevealUp {
+  from { opacity: 0; transform: translateY(10px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+@media (max-width: 480px) {
+  .garl-loader-card { padding: 28px 20px 24px; border-radius: 20px; }
+  .garl-orbital-stage { width: 132px; height: 132px; margin-bottom: 18px; }
+  .garl-orbital-core { width: 68px; height: 68px; border-radius: 18px; }
+  .garl-orbital-core img { width: 48px; height: 48px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .garl-orbital-ring--outer,
+  .garl-orbital-ring--mid,
+  .garl-orbital-ring--tilt,
+  .garl-orbital-aura,
+  .garl-loader-dot,
+  .garl-loader-bar::after,
+  .garl-loader-card::before,
+  .garl-skeleton-bar,
+  .garl-reveal-in {
+    animation: none !important;
+  }
+}

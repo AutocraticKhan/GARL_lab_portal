@@ -52,13 +52,37 @@ function buildProgressSidebar(session) {
 async function initReports() {
   reportSession = requireAuth(['admin', 'receptionist']);
   if (!reportSession) return;
-  await initDB();
+
   buildProgressSidebar(reportSession);
-  wireLogout();
-  populateLabFilter();
-  setDefaultDateRange();
-  renderReport();
-  wireReportEvents();
+  if (window.GARLLoader) {
+    GARLLoader.renderTableSkeleton('report-tbody', 11, 6);
+    GARLLoader.show({
+      title: 'Progress Report',
+      subtitle: 'Aggregating laboratory metrics & throughput…',
+      status: 'Verifying database connection…',
+    });
+  }
+
+  try {
+    await initDB({
+      onProgress: (done, total, label) => {
+        if (window.GARLLoader) GARLLoader.setProgress(done, total, label);
+      },
+    });
+    buildProgressSidebar(reportSession);
+    wireLogout();
+    populateLabFilter();
+    setDefaultDateRange();
+    renderReport();
+    wireReportEvents();
+    if (window.GARLLoader) {
+      GARLLoader.reveal('report-tbody');
+      GARLLoader.hide({ doneText: 'Report ready' });
+    }
+  } catch (err) {
+    console.error('[REPORTS] Init failed:', err);
+    if (window.GARLLoader) GARLLoader.error(err.message);
+  }
 }
 
 // ── Wire events ───────────────────────────────────────────────

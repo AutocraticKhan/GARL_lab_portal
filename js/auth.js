@@ -234,8 +234,8 @@ async function initLoginPage() {
       console.log('[AUTH] Connection OK. Latency:', health.message);
       if (statusContainer) statusContainer.innerHTML = '✅ Connected to database';
       
-      // Load initial DB data (users for login)
-      await initDB();
+      // Load initial DB data (skip duplicate connection check)
+      await initDB({ skipConnectionCheck: true });
       
       // Show the login form
       if (loginForm) loginForm.style.display = '';
@@ -294,6 +294,14 @@ async function initLoginPage() {
       const dest = redirects[session.role];
       console.log('[AUTH] Login successful! Redirecting to:', dest);
       if (dest) {
+        if (window.GARLLoader) {
+          GARLLoader.show({
+            title: 'Welcome, ' + (session.full_name || 'User'),
+            subtitle: 'Opening your laboratory workspace…',
+            status: 'Redirecting to dashboard…',
+            initialPct: 12,
+          });
+        }
         // Append session to URL query parameter if running on file:// protocol
         const sessionStr = window.location.protocol === 'file:' ? '?session=' + encodeURIComponent(JSON.stringify(session)) : '';
         window.location.href = dest + sessionStr;

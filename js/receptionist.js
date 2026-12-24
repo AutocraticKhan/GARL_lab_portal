@@ -40,11 +40,36 @@ let confirmCallback = null;
 async function initReceptionist() {
   recSession = requireAuth('receptionist');
   if (!recSession) return;
-  await initDB();
+
   renderSidebarUser();
-  wireLogout();
-  switchRecTab('rec-tab-new');
-  wireReceptionistEvents();
+  if (window.GARLLoader) {
+    GARLLoader.renderTableSkeleton('displayTableBody', 7, 6);
+    GARLLoader.renderTableSkeleton('my-submissions-tbody', 8, 6);
+    GARLLoader.show({
+      title: 'Reception Desk Portal',
+      subtitle: 'Synchronizing sample intake & submissions…',
+      status: 'Verifying database connection…',
+    });
+  }
+
+  try {
+    await initDB({
+      onProgress: (done, total, label) => {
+        if (window.GARLLoader) GARLLoader.setProgress(done, total, label);
+      },
+    });
+    renderSidebarUser();
+    wireLogout();
+    switchRecTab('rec-tab-new');
+    wireReceptionistEvents();
+    if (window.GARLLoader) {
+      GARLLoader.reveal('rec-tab-new');
+      GARLLoader.hide({ doneText: 'Reception desk ready' });
+    }
+  } catch (err) {
+    console.error('[RECEPTIONIST] Init failed:', err);
+    if (window.GARLLoader) GARLLoader.error(err.message);
+  }
 }
 
 async function switchRecTab(tabId) {

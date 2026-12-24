@@ -169,35 +169,87 @@ function parseNoticeState(stateMap) {
 }
 
 // ── DB initialisation ─────────────────────────────────────────
-async function initDB() {
+async function initDB(options = {}) {
+  const opts = options || {};
+  const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
+  const TOTAL_STEPS = 14; // 1 connection check + 13 parallel table fetches
+  let completedSteps = 0;
+
+  const report = (label) => {
+    completedSteps = Math.min(TOTAL_STEPS, completedSteps + 1);
+    if (onProgress) onProgress(completedSteps, TOTAL_STEPS, label);
+  };
+
   // Initialize Supabase
   const clientReady = initSupabase();
   if (!clientReady || !supabaseClient) {
     throw new Error('Supabase client could not be initialized. Check your connection settings.');
   }
 
-  // Check connection
-  const health = await checkSupabaseConnection();
-  if (!health.connected) {
-    throw new Error('Cannot connect to database: ' + (health.error?.message || health.message || 'Unknown error'));
+  // Check connection (login page may already have verified it)
+  if (!opts.skipConnectionCheck) {
+    const health = await checkSupabaseConnection();
+    if (!health.connected) {
+      throw new Error('Cannot connect to database: ' + (health.error?.message || health.message || 'Unknown error'));
+    }
   }
+  report('Connected to database');
 
   console.log('[DB] Supabase connected. Loading data from cloud...');
 
   // Load elements
   loadElements();
 
-  // Load all data from Supabase in parallel
-  const [users, labs, tests, samples, reports, events, submissions, savedReports, stateData] = await Promise.all([
-    supabaseFetch('users'),
-    supabaseFetch('labs'),
-    supabaseFetch('tests'),
-    supabaseFetch('samples'),
-    supabaseFetch('reports'),
-    supabaseFetch('events'),
-    supabaseFetch('submissions'),
-    supabaseFetch('saved_reports'),
-    supabaseFetch('system_state'),
+  const fetchRequired = (table, label) =>
+    supabaseFetch(table).then(res => {
+      report(label);
+      return res;
+    });
+
+  // Optional tables are loaded tolerantly in parallel so a database that has
+  // not yet run their migration SQL still boots normally without adding
+  // sequential round-trips.
+  const fetchOptional = async (table, sqlFile, label) => {
+    try {
+      const res = await supabaseFetch(table);
+      report(label);
+      return res || [];
+    } catch (err) {
+      report(label);
+      console.warn('[DB] ' + table + ' not loaded — run ' + sqlFile + ' first:', err.message);
+      return [];
+    }
+  };
+
+  // Load all 13 tables from Supabase in parallel
+  const [
+    users,
+    labs,
+    tests,
+    samples,
+    reports,
+    events,
+    submissions,
+    savedReports,
+    stateData,
+    muReports,
+    muMasses,
+    analysts,
+    usages,
+  ] = await Promise.all([
+    fetchRequired('users', 'Loaded staff accounts'),
+    fetchRequired('labs', 'Loaded laboratory directory'),
+    fetchRequired('tests', 'Loaded analytical tests'),
+    fetchRequired('samples', 'Loaded sample records'),
+    fetchRequired('reports', 'Loaded report registry'),
+    fetchRequired('events', 'Loaded activity events'),
+    fetchRequired('submissions', 'Loaded sample submissions'),
+    fetchRequired('saved_reports', 'Loaded saved reports'),
+    fetchRequired('system_state', 'Loaded system settings'),
+    fetchOptional('saved_mu_reports', 'sql/create_saved_mu_reports.sql', 'Loaded uncertainty reports'),
+    fetchOptional('mu_sample_masses', 'sql/create_mu_sample_masses.sql', 'Loaded sample mass data'),
+    fetchOptional('sample_analysts', 'sql/create_sample_analysts.sql', 'Loaded analyst assignments'),
+    fetchOptional('sample_instrument_usage', 'sql/create_sample_instrument_usage.sql', 'Loaded instrument usage'),
   ]);
 
   DB.users   = users   || [];
@@ -208,51 +260,10 @@ async function initDB() {
   DB.events  = events  || [];
   DB.submissions = submissions || [];
   DB.savedReports = savedReports || [];
-
-  // Measurement Uncertainty report data lives in its own table. Loaded
-  // separately and tolerantly so a database that has not yet run
-  // sql/create_saved_mu_reports.sql still boots normally.
-  try {
-    const muReports = await supabaseFetch('saved_mu_reports');
-    DB.muReports = muReports || [];
-  } catch (muErr) {
-    DB.muReports = [];
-    console.warn('[DB] saved_mu_reports not loaded — run sql/create_saved_mu_reports.sql first:', muErr.message);
-  }
-
-  // Per-row "Mass of Sample Taken (g)" values (mu_sample_masses). Loaded
-  // tolerantly like saved_mu_reports so a database that has not yet run
-  // sql/create_mu_sample_masses.sql still boots normally.
-  try {
-    const muMasses = await supabaseFetch('mu_sample_masses');
-    DB.muSampleMasses = muMasses || [];
-  } catch (massErr) {
-    DB.muSampleMasses = [];
-    console.warn('[DB] mu_sample_masses not loaded — run sql/create_mu_sample_masses.sql first:', massErr.message);
-  }
-
-  // Analyst claims on the Received <-> In Progress toggle (one row per
-  // sample in sample_analysts). Loaded tolerantly like saved_mu_reports
-  // so a database that has not yet run sql/create_sample_analysts.sql
-  // still boots normally — the toggles then behave as before.
-  try {
-    const analysts = await supabaseFetch('sample_analysts');
-    DB.sampleAnalysts = analysts || [];
-  } catch (anErr) {
-    DB.sampleAnalysts = [];
-    console.warn('[DB] sample_analysts not loaded — run sql/create_sample_analysts.sql first:', anErr.message);
-  }
-
-  // Machine / instrument completion tracking (one row per sample in
-  // sample_instrument_usage). Loaded tolerantly so a database that has not
-  // yet run sql/create_sample_instrument_usage.sql still boots normally.
-  try {
-    const usages = await supabaseFetch('sample_instrument_usage');
-    DB.sampleInstrumentUsage = usages || [];
-  } catch (insErr) {
-    DB.sampleInstrumentUsage = [];
-    console.warn('[DB] sample_instrument_usage not loaded — run sql/create_sample_instrument_usage.sql first:', insErr.message);
-  }
+  DB.muReports = muReports || [];
+  DB.muSampleMasses = muMasses || [];
+  DB.sampleAnalysts = analysts || [];
+  DB.sampleInstrumentUsage = usages || [];
 
   // Load system state
   if (stateData && stateData.length > 0) {

@@ -101,12 +101,36 @@ const REPORT_ELEMENTS_PER_PAGE = 7;
 async function initLabEngineer() {
   engSession = requireAuth('lab_engineer');
   if (!engSession) return;
-  await initDB();
+
   renderSidebarUser();
-  wireLabEngineerLabName();
-  wireLogout();
-  switchEngTab('eng-tab-assigned');
-  wireEngEvents();
+  if (window.GARLLoader) {
+    GARLLoader.renderTableSkeleton('assigned-tbody', 7, 7);
+    GARLLoader.show({
+      title: 'Laboratory Dashboard',
+      subtitle: 'Synchronizing assigned samples & reports…',
+      status: 'Verifying database connection…',
+    });
+  }
+
+  try {
+    await initDB({
+      onProgress: (done, total, label) => {
+        if (window.GARLLoader) GARLLoader.setProgress(done, total, label);
+      },
+    });
+    renderSidebarUser();
+    wireLabEngineerLabName();
+    wireLogout();
+    switchEngTab('eng-tab-assigned');
+    wireEngEvents();
+    if (window.GARLLoader) {
+      GARLLoader.reveal('eng-tab-assigned');
+      GARLLoader.hide({ doneText: 'Laboratory ready' });
+    }
+  } catch (err) {
+    console.error('[LAB] Init failed:', err);
+    if (window.GARLLoader) GARLLoader.error(err.message);
+  }
 }
 
 function wireLabEngineerLabName() {
