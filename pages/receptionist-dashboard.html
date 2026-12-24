@@ -988,6 +988,18 @@
 
 <script src="../js/supabase-client.js"></script>
 <script src="../js/utils.js"></script>
+<script>
+  try {
+    if (window.GARLLoader && (localStorage.getItem('garl_session') || window.location.search.indexOf('session=') !== -1)) {
+      GARLLoader.show({
+        title: 'Reception Desk Portal',
+        subtitle: 'Synchronizing sample intake & submissions…',
+        status: 'Loading dashboard modules…',
+        initialPct: 8,
+      });
+    }
+  } catch (e) {}
+</script>
 <script src="../js/supabase.js"></script>
 <script src="../js/db.js"></script>
 <script src="../js/auth.js"></script>

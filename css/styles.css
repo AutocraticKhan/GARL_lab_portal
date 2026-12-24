@@ -2098,7 +2098,7 @@ tr.needs-review-row td:first-child {
 .garl-skeleton-bar--xs { width: 32%; min-width: 34px; }
 
 .garl-reveal-in {
-  animation: garlRevealUp 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: garlRevealUp 0.42s cubic-bezier(0.22, 1, 0.36, 1) both !important;
 }
 
 /* ── Keyframes ────────────────────────────────────────────── */

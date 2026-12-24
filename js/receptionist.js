@@ -43,8 +43,9 @@ async function initReceptionist() {
 
   renderSidebarUser();
   if (window.GARLLoader) {
+    GARLLoader.renderTableSkeleton('formSamplesBody', 6, 4);
     GARLLoader.renderTableSkeleton('displayTableBody', 7, 6);
-    GARLLoader.renderTableSkeleton('my-submissions-tbody', 8, 6);
+    GARLLoader.renderTableSkeleton('my-submissions-tbody', 9, 6);
     GARLLoader.show({
       title: 'Reception Desk Portal',
       subtitle: 'Synchronizing sample intake & submissions…',
@@ -60,6 +61,7 @@ async function initReceptionist() {
     });
     renderSidebarUser();
     wireLogout();
+    renderPendingTable();
     switchRecTab('rec-tab-new');
     wireReceptionistEvents();
     if (window.GARLLoader) {
@@ -104,6 +106,12 @@ async function switchRecTab(tabId) {
 
   // Pull the newest samples so returns/resubmissions from other users show up
   if (tabId === 'rec-tab-submissions' || tabId === 'rec-tab-review' || tabId === 'rec-tab-archived' || tabId === 'rec-tab-all-samples') {
+    if (window.GARLLoader) {
+      if (tabId === 'rec-tab-submissions') GARLLoader.renderTableSkeleton('my-submissions-tbody', 9, 6);
+      if (tabId === 'rec-tab-review')      GARLLoader.renderTableSkeleton('review-tbody', 9, 5);
+      if (tabId === 'rec-tab-archived')    GARLLoader.renderTableSkeleton('archived-tbody', 9, 5);
+      if (tabId === 'rec-tab-all-samples') GARLLoader.renderTableSkeleton('displayTableBody', 7, 7);
+    }
     try {
       await refreshTable('samples');
     } catch (err) {
@@ -113,12 +121,24 @@ async function switchRecTab(tabId) {
 
   refreshReviewCounts();
 
-  if (tabId === 'rec-tab-submissions') renderMySubmissions();
-  if (tabId === 'rec-tab-review') { reviewQueuePage = 1; renderReviewQueue(); }
-  if (tabId === 'rec-tab-archived') { archivedPage = 1; renderArchivedSamples(); }
+  if (tabId === 'rec-tab-submissions') {
+    renderMySubmissions();
+    if (window.GARLLoader) GARLLoader.reveal('my-submissions-tbody');
+  }
+  if (tabId === 'rec-tab-review') {
+    reviewQueuePage = 1;
+    renderReviewQueue();
+    if (window.GARLLoader) GARLLoader.reveal('review-tbody');
+  }
+  if (tabId === 'rec-tab-archived') {
+    archivedPage = 1;
+    renderArchivedSamples();
+    if (window.GARLLoader) GARLLoader.reveal('archived-tbody');
+  }
   if (tabId === 'rec-tab-all-samples') {
     currentPage = 1;
     renderSamplesTable();
+    if (window.GARLLoader) GARLLoader.reveal('displayTableBody');
   }
   if (tabId === 'rec-tab-reports') renderLabReports();
 }
