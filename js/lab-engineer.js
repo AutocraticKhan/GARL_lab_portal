@@ -12,6 +12,40 @@ let activeReportType = null; // current report type: 'pnac' or 'qscert'
 let activeFullSubmissionId = null; // full submission ID e.g. "26-07-AAS-1041"
 let activeReopenSampleId = null; // sample loaded in the reopen/reanalyse modal
 
+// ── Pagination & cache state (reduce redundant API calls) ─────
+const LAB_TAB_CACHE_TTL_MS = 60 * 1000; // 60s TTL for Assigned / Returned / Progress refreshes
+const COMPLETED_PAGE_SIZE = 20;
+let lastActiveRefreshAt = 0;
+let lastProgressRefreshAt = 0;
+let completedPage = 1;
+let completedTotalCount = 0;
+let completedSearchQuery = '';
+let completedCache = new Map(); // key: `${query}::${page}` -> { rows, totalCount, fetchedAt }
+let completedRequestSeq = 0;
+
+function invalidateCompletedCache() {
+  completedCache.clear();
+}
+
+function isCompletedTabActive() {
+  const panel = document.getElementById('eng-tab-completed');
+  return !!(panel && panel.classList.contains('active'));
+}
+
+function adjustLabStatsForTransition(prevStatus, nextStatus) {
+  if (typeof DB === 'undefined' || !DB.labStats || !prevStatus || !nextStatus || prevStatus === nextStatus) return;
+  const actionable = st => st === 'received' || st === 'assigned' || st === 'in_progress';
+  const done = st => st === 'completed' || st === 'archived';
+  if (actionable(prevStatus) && !actionable(nextStatus)) DB.labStats.assigned = Math.max(0, DB.labStats.assigned - 1);
+  if (!actionable(prevStatus) && actionable(nextStatus)) DB.labStats.assigned += 1;
+  if (prevStatus === 'in_progress' && nextStatus !== 'in_progress') DB.labStats.in_progress = Math.max(0, DB.labStats.in_progress - 1);
+  if (prevStatus !== 'in_progress' && nextStatus === 'in_progress') DB.labStats.in_progress += 1;
+  if (done(prevStatus) && !done(nextStatus)) DB.labStats.done = Math.max(0, DB.labStats.done - 1);
+  if (!done(prevStatus) && done(nextStatus)) DB.labStats.done += 1;
+  if (prevStatus === 'returned' && nextStatus !== 'returned') DB.labStats.returned = Math.max(0, DB.labStats.returned - 1);
+  if (prevStatus !== 'returned' && nextStatus === 'returned') DB.labStats.returned += 1;
+}
+
 // UI-only preference: samples excluded from the printed spectroscopy datasheet.
 // Shape: { "<fullSubmissionId>": ["smp-abc123", ...] } — scoped per submission
 // so hiding samples in one datasheet never affects another submission.
@@ -114,10 +148,13 @@ async function initLabEngineer() {
 
   try {
     await initDB({
+      mode: 'lab_engineer',
+      labId: engSession.lab_id,
       onProgress: (done, total, label) => {
         if (window.GARLLoader) GARLLoader.setProgress(done, total, label);
       },
     });
+    lastActiveRefreshAt = Date.now();
     renderSidebarUser();
     wireLabEngineerLabName();
     wireLogout();
@@ -149,33 +186,47 @@ async function switchEngTab(tabId, opts = {}) {
   if (btn) btn.classList.add('active');
   if (panel) panel.classList.add('active');
 
-  // Pull the latest samples so a resubmission made by reception shows up
-  // immediately without a page reload. Falls back to the cache when offline.
-  // Analyst claims are refreshed alongside the samples so the "who toggled
-  // it" name shown next to the Received/In Progress toggle is always current
-  // for every logged-in user — not only after a full page reload.
-  // Skipped right after initDB() when the data was just fetched.
-  if (!skipRefresh && (tabId === 'eng-tab-assigned' || tabId === 'eng-tab-returned' || tabId === 'eng-tab-completed')) {
-    try {
-      await Promise.all([refreshTable('samples'), refreshSampleAnalysts(), refreshSampleInstrumentUsage()]);
-    } catch (err) {
-      console.warn('[LAB] Could not refresh samples, using cached data:', err.message);
+  // Assigned / Returned tabs use a 60s cache TTL so switching tabs rapidly
+  // never re-downloads entire tables, while reception resubmissions still appear
+  // promptly without a full page reload.
+  const now = Date.now();
+  const forceRefresh = !!(opts && opts.forceRefresh);
+  if (!skipRefresh && (tabId === 'eng-tab-assigned' || tabId === 'eng-tab-returned')) {
+    if (forceRefresh || (now - lastActiveRefreshAt) >= LAB_TAB_CACHE_TTL_MS) {
+      try {
+        if (typeof refreshLabActiveData === 'function') {
+          await refreshLabActiveData(engSession.lab_id);
+        } else {
+          await Promise.all([refreshTable('samples'), refreshSampleAnalysts(), refreshSampleInstrumentUsage()]);
+        }
+        lastActiveRefreshAt = Date.now();
+      } catch (err) {
+        console.warn('[LAB] Could not refresh samples, using cached data:', err.message);
+      }
     }
   }
-  // The progress report also needs fresh analyst claims (who toggled what),
-  // instrument completion records, and the latest user rows, so analysts
-  // deactivated in the admin panel disappear from the report immediately.
+  // Completed Reports tab fetches ONLY the requested page (20 rows) via RPC
+  // inside renderCompletedReports() — never re-downloads full tables.
+
+  // Analyst Progress lazy-loads lab history on first visit, then honors the 60s TTL.
   if (!skipRefresh && tabId === 'eng-tab-progress') {
-    const results = await Promise.allSettled([
-      refreshTable('samples'),
-      refreshSampleAnalysts(),
-      refreshSampleInstrumentUsage(),
-      refreshTable('users'),
-    ]);
-    const failed = results.filter(r => r.status === 'rejected');
-    if (failed.length) {
-      console.warn('[LAB] Could not refresh data for the progress report:',
-        failed.map(r => (r.reason && r.reason.message) || r.reason).join('; '));
+    const needsHistoryLoad = typeof DB !== 'undefined' && DB.labEngineerMode && !DB.labEngineerHistoryLoaded;
+    if (forceRefresh || needsHistoryLoad || (now - lastProgressRefreshAt) >= LAB_TAB_CACHE_TTL_MS) {
+      try {
+        if (typeof ensureLabHistoryLoaded === 'function') {
+          await ensureLabHistoryLoaded(engSession.lab_id, { force: true });
+        } else {
+          await Promise.allSettled([
+            refreshTable('samples'),
+            refreshSampleAnalysts(),
+            refreshSampleInstrumentUsage(),
+            refreshTable('users'),
+          ]);
+        }
+        lastProgressRefreshAt = Date.now();
+      } catch (err) {
+        console.warn('[LAB] Could not refresh data for the progress report:', err.message);
+      }
     }
   }
 
@@ -317,8 +368,45 @@ function wireEngEvents() {
   // Assigned samples search
   document.getElementById('assigned-search').addEventListener('input', debounce(renderAssignedSamples, 250));
 
-  // Completed reports search
-  document.getElementById('completed-search').addEventListener('input', debounce(renderCompletedReports, 250));
+  // Completed reports search (debounced server-side API search, resets to page 1)
+  const completedSearchEl = document.getElementById('completed-search');
+  if (completedSearchEl) {
+    const runCompletedSearch = () => {
+      const nextQuery = (completedSearchEl.value || '').trim();
+      if (nextQuery === completedSearchQuery) return;
+      completedSearchQuery = nextQuery;
+      completedPage = 1;
+      renderCompletedReports();
+    };
+    completedSearchEl.addEventListener('input', debounce(runCompletedSearch, 350));
+    completedSearchEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        runCompletedSearch();
+      }
+    });
+  }
+
+  // Completed reports pagination buttons
+  const completedPrevBtn = document.getElementById('completedPrevBtn');
+  if (completedPrevBtn) {
+    completedPrevBtn.addEventListener('click', () => {
+      if (completedPage > 1) {
+        completedPage -= 1;
+        renderCompletedReports();
+      }
+    });
+  }
+  const completedNextBtn = document.getElementById('completedNextBtn');
+  if (completedNextBtn) {
+    completedNextBtn.addEventListener('click', () => {
+      const totalPages = Math.max(1, Math.ceil(completedTotalCount / COMPLETED_PAGE_SIZE));
+      if (completedPage < totalPages) {
+        completedPage += 1;
+        renderCompletedReports();
+      }
+    });
+  }
 
   // ── Analyst progress report filters ──
   ['progress-from', 'progress-to'].forEach(id => {
@@ -350,13 +438,21 @@ function wireEngEvents() {
 
 // ── Lab stats row ─────────────────────────────────────────────
 function renderLabStats() {
-  const allSamples = getSamplesForLab(engSession.lab_id);
-
   const setText = (id, value) => {
     const el = document.getElementById(id);
     if (el) el.textContent = value;
   };
 
+  if (typeof DB !== 'undefined' && DB.labStats) {
+    setText('stat-total', DB.labStats.total);
+    setText('stat-assigned', DB.labStats.assigned);
+    setText('stat-progress', DB.labStats.in_progress);
+    setText('stat-done', DB.labStats.done);
+    setText('stat-returned', DB.labStats.returned);
+    return;
+  }
+
+  const allSamples = getSamplesForLab(engSession.lab_id);
   setText('stat-total', allSamples.length);
   setText('stat-assigned', allSamples.filter(isSampleActionable).length);
   setText('stat-progress', allSamples.filter(s => s.status === 'in_progress').length);
@@ -440,71 +536,198 @@ function renderAssignedSamples() {
   }).join('');
 }
 
-// ── Completed Reports (Grouped by Submission) ─────────────────
-function renderCompletedReports() {
-  const query = (document.getElementById('completed-search').value || '').toLowerCase();
-  const tbody = document.getElementById('completed-tbody');
-
-  let submissions = getSubmissionsForLab(engSession.lab_id)
-    .filter(sub => sub.samples.length > 0 && sub.samples.every(isSampleDone))
-    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-
-  if (query) {
-    submissions = submissions.filter(sub =>
-      sub.submissionId?.toLowerCase().includes(query) ||
-      sub.customer_name?.toLowerCase().includes(query) ||
-      sub.test_name?.toLowerCase().includes(query) ||
-      sub.firstSampleId?.toLowerCase().includes(query) ||
-      sub.lastSampleId?.toLowerCase().includes(query)
-    );
+// ── Completed Reports (Paginated, Server-Side Search) ─────────
+function _formatCompletedSampleRange(sub) {
+  if (sub.sampleCount === 1) {
+    return escHtml(sub.firstSampleId || '—');
   }
+  if (sub.firstSampleId && sub.lastSampleId) {
+    const firstParts = String(sub.firstSampleId).split('-');
+    const lastParts  = String(sub.lastSampleId).split('-');
+    const prefix = firstParts.slice(0, -1).join('-');
+    const firstSeq = firstParts[firstParts.length - 1];
+    const lastSeq  = lastParts[lastParts.length - 1];
+    if (firstSeq && lastSeq && firstSeq !== lastSeq) {
+      return escHtml(prefix) + '-<strong>' + escHtml(firstSeq) + ' to ' + escHtml(lastSeq) + '</strong>';
+    }
+    return escHtml(sub.firstSampleId);
+  }
+  return '—';
+}
 
-  if (!submissions.length) {
+function _updateCompletedPaginationUI(totalCount, page, pageSize) {
+  const pagination = document.getElementById('completed-pagination');
+  const prevBtn = document.getElementById('completedPrevBtn');
+  const nextBtn = document.getElementById('completedNextBtn');
+  const indicator = document.getElementById('completedPageIndicator');
+  const summary = document.getElementById('completed-summary');
+
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+  if (summary) {
+    if (totalCount === 0) {
+      summary.textContent = '0 submissions';
+    } else {
+      const start = (page - 1) * pageSize + 1;
+      const end = Math.min(totalCount, page * pageSize);
+      summary.textContent = 'Showing ' + start + '–' + end + ' of ' + totalCount;
+    }
+  }
+  if (!pagination) return;
+  if (totalPages <= 1) {
+    pagination.style.display = 'none';
+  } else {
+    pagination.style.display = '';
+    if (prevBtn) prevBtn.disabled = page <= 1;
+    if (nextBtn) nextBtn.disabled = page >= totalPages;
+    if (indicator) indicator.textContent = 'Page ' + page + ' of ' + totalPages;
+  }
+}
+
+function _renderCompletedRows(rows, query) {
+  const tbody = document.getElementById('completed-tbody');
+  if (!tbody) return;
+
+  if (!rows || !rows.length) {
     tbody.innerHTML = '<tr><td colspan="8"><div class="empty-state"><div class="empty-icon">📄</div><p>No completed submissions' + (query ? ' matching your search' : ' yet') + '</p></div></td></tr>';
     return;
   }
 
-  tbody.innerHTML = submissions.map(sub => {
-    const subReports = getReportsForSubmission(sub.submissionId);
-    const reportNumbers = subReports.map(r => r.report_number).filter(Boolean).join(', ');
+  tbody.innerHTML = rows.map(sub => {
+    const sampleRange = _formatCompletedSampleRange(sub);
+    const completedDate = sub.completedDate || sub.created_at;
+    const reportNumbers = sub.reportNumbers || '';
 
-    // Archived samples have no completed_at — fall back to archived_at
-    const completedDates = sub.samples
-      .map(s => s.completed_at || s.archived_at)
-      .filter(Boolean)
-      .sort()
-      .reverse();
-    const completedDate = completedDates[0] || sub.created_at;
-
-    let sampleRange = '—';
-    if (sub.sampleCount === 1) {
-      sampleRange = escHtml(sub.firstSampleId);
-    } else if (sub.firstSampleId && sub.lastSampleId) {
-      const firstParts = sub.firstSampleId.split('-');
-      const lastParts  = sub.lastSampleId.split('-');
-      const prefix = firstParts.slice(0, -1).join('-');
-      const firstSeq = firstParts[firstParts.length - 1];
-      const lastSeq  = lastParts[lastParts.length - 1];
-      if (firstSeq && lastSeq && firstSeq !== lastSeq) {
-        sampleRange = escHtml(prefix) + '-<strong>' + firstSeq + ' to ' + lastSeq + '</strong>';
-      } else {
-        sampleRange = escHtml(sub.firstSampleId);
-      }
-    }
-
-    return '<tr class="clickable" onclick="openSubmissionPanel(\'' + sub.submissionId + '\')">' +
+    return '<tr class="clickable" onclick="openSubmissionPanel(\'' + escAttr(sub.submissionId) + '\')">' +
       '<td><strong style="color:var(--clr-primary)">#' + escHtml(sub.submissionId) + '</strong></td>' +
       '<td>' + escHtml(sub.customer_name || '—') + '</td>' +
       '<td class="muted">' + escHtml(sub.test_name || '—') + '</td>' +
-      '<td style="text-align:center;font-weight:600;">' + sub.sampleCount + '</td>' +
+      '<td style="text-align:center;font-weight:600;">' + (Number(sub.sampleCount) || 0) + '</td>' +
       '<td style="font-size:0.75rem;font-family:monospace;color:var(--txt-secondary);">' + sampleRange + '</td>' +
-      '<td>' + statusBadge(sub.statusSummary) +
-        (sub.hasArchived ? ' <span class="badge badge-archived" title="' + sub.archivedCount + ' sample(s) archived without analysis">🗄️ ' + sub.archivedCount + '</span>' : '') +
+      '<td>' + statusBadge(sub.statusSummary || 'completed') +
+        (sub.hasArchived ? ' <span class="badge badge-archived" title="' + (Number(sub.archivedCount) || 0) + ' sample(s) archived without analysis">🗄️ ' + (Number(sub.archivedCount) || 0) + '</span>' : '') +
       '</td>' +
       '<td><code style="font-size:0.75rem;color:var(--clr-accent)">' + escHtml(reportNumbers || '—') + '</code></td>' +
       '<td class="muted">' + formatDate(completedDate) + '</td>' +
     '</tr>';
   }).join('');
+}
+
+function _getCompletedLocalPage(query, page, pageSize) {
+  const q = (query || '').toLowerCase();
+  let submissions = getSubmissionsForLab(engSession.lab_id)
+    .filter(sub => sub.samples.length > 0 && sub.samples.every(isSampleDone))
+    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+
+  if (q) {
+    submissions = submissions.filter(sub =>
+      sub.submissionId?.toLowerCase().includes(q) ||
+      sub.customer_name?.toLowerCase().includes(q) ||
+      sub.test_name?.toLowerCase().includes(q) ||
+      sub.firstSampleId?.toLowerCase().includes(q) ||
+      sub.lastSampleId?.toLowerCase().includes(q) ||
+      sub.samples.some(s =>
+        s.sampleId?.toLowerCase().includes(q) ||
+        s.sampleNumber?.toLowerCase().includes(q)
+      )
+    );
+  }
+
+  const totalCount = submissions.length;
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const start = (safePage - 1) * pageSize;
+  const slice = submissions.slice(start, start + pageSize);
+
+  const rows = slice.map(sub => {
+    const subReports = getReportsForSubmission(sub.submissionId);
+    const reportNumbers = subReports.map(r => r.report_number).filter(Boolean).join(', ');
+    const completedDates = sub.samples
+      .map(s => s.completed_at || s.archived_at)
+      .filter(Boolean)
+      .sort()
+      .reverse();
+    return {
+      submissionId: sub.submissionId,
+      customer_name: sub.customer_name,
+      lab_id: sub.lab_id,
+      test_name: sub.test_name,
+      sampleCount: sub.sampleCount,
+      firstSampleId: sub.firstSampleId,
+      lastSampleId: sub.lastSampleId,
+      statusSummary: sub.statusSummary,
+      hasArchived: sub.hasArchived,
+      archivedCount: sub.archivedCount,
+      created_at: sub.created_at,
+      completedDate: completedDates[0] || sub.created_at,
+      reportNumbers,
+    };
+  });
+
+  return { rows, totalCount, page: safePage };
+}
+
+async function renderCompletedReports(opts = {}) {
+  const searchInput = document.getElementById('completed-search');
+  const query = searchInput ? (searchInput.value || '').trim() : completedSearchQuery;
+  const tbody = document.getElementById('completed-tbody');
+  if (!tbody) return;
+
+  if (query !== completedSearchQuery) {
+    completedSearchQuery = query;
+    completedPage = 1;
+  }
+
+  const force = !!(opts && opts.force);
+  const cacheKey = completedSearchQuery + '::' + completedPage;
+  const cached = completedCache.get(cacheKey);
+  if (!force && cached && (Date.now() - cached.fetchedAt) < LAB_TAB_CACHE_TTL_MS) {
+    completedTotalCount = cached.totalCount;
+    _renderCompletedRows(cached.rows, completedSearchQuery);
+    _updateCompletedPaginationUI(cached.totalCount, completedPage, COMPLETED_PAGE_SIZE);
+    return;
+  }
+
+  const seq = ++completedRequestSeq;
+
+  if (typeof supabaseFetchCompletedSubmissionsPage === 'function') {
+    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:24px;color:var(--txt-muted);">Loading completed reports…</td></tr>';
+    try {
+      const result = await supabaseFetchCompletedSubmissionsPage({
+        labId: engSession.lab_id,
+        search: completedSearchQuery,
+        page: completedPage,
+        pageSize: COMPLETED_PAGE_SIZE,
+      });
+      if (seq !== completedRequestSeq) return; // superseded by newer search/page
+
+      if (result !== null) {
+        const totalPages = Math.max(1, Math.ceil(result.total_count / COMPLETED_PAGE_SIZE));
+        if (completedPage > totalPages) {
+          completedPage = totalPages;
+          return renderCompletedReports({ force: true });
+        }
+        completedTotalCount = result.total_count;
+        completedCache.set(cacheKey, {
+          rows: result.rows,
+          totalCount: result.total_count,
+          fetchedAt: Date.now(),
+        });
+        _renderCompletedRows(result.rows, completedSearchQuery);
+        _updateCompletedPaginationUI(result.total_count, completedPage, COMPLETED_PAGE_SIZE);
+        return;
+      }
+    } catch (err) {
+      if (seq !== completedRequestSeq) return;
+      console.warn('[LAB] Completed reports RPC failed, falling back to local data:', err.message);
+    }
+  }
+
+  // Fallback: RPC unavailable or failed — paginate locally from DB.samples
+  const local = _getCompletedLocalPage(completedSearchQuery, completedPage, COMPLETED_PAGE_SIZE);
+  completedPage = local.page;
+  completedTotalCount = local.totalCount;
+  _renderCompletedRows(local.rows, completedSearchQuery);
+  _updateCompletedPaginationUI(local.totalCount, completedPage, COMPLETED_PAGE_SIZE);
 }
 
 // ─ Returned to Reception (read-only, for the lab's own records) ──
@@ -544,16 +767,20 @@ async function openSubmissionPanel(submissionId, opts = {}) {
   const shouldRefresh = !(opts && opts.refresh === false);
   activeSubmissionId = submissionId;
 
-  // Pull the latest analyst claims, instrument usage, and saved reports first so
-  // the toggle/completion attribution names and report status are always fresh.
-  // Callers that just updated DB.* in place pass { refresh: false } to avoid
-  // re-downloading three entire tables after a single action.
+  // Pull ONLY this submission's latest samples, analyst claims, instrument
+  // usage, reports, events, and saved reports instead of re-downloading full
+  // tables. Also ensures completed submissions opened from paginated results
+  // load cleanly even when not present in the startup cache.
   if (shouldRefresh) {
-    await Promise.all([
-      refreshSampleAnalysts(),
-      refreshSampleInstrumentUsage(),
-      refreshSavedReports(),
-    ]);
+    if (typeof refreshSubmissionDetails === 'function') {
+      await refreshSubmissionDetails(submissionId, engSession.lab_id);
+    } else {
+      await Promise.all([
+        refreshSampleAnalysts(),
+        refreshSampleInstrumentUsage(),
+        refreshSavedReports(),
+      ]);
+    }
     if (activeSubmissionId !== submissionId) return; // a newer panel was opened meanwhile
   }
 
@@ -892,14 +1119,19 @@ function findSubmissionForSample(sample) {
 }
 
 async function checkSubmissionHasSavedReport(sub) {
-  await refreshSavedReports();
   const fullSubId = getFullSubmissionId(sub);
+  if (typeof refreshSavedReportsForSubmission === 'function') {
+    await refreshSavedReportsForSubmission(fullSubId);
+  } else {
+    await refreshSavedReports();
+  }
   return getSavedReportsForSubmission(fullSubId).length > 0;
 }
 
 // ── Toggle a single sample's completion ────────────────────────
 async function toggleSampleComplete(sampleId, checked) {
   const target = getSample(sampleId);
+  const prevStatus = target ? target.status : null;
   if (target && (isSampleReturned(target) || isSampleArchived(target))) {
     showToast('This sample is no longer being analysed here. Reception is reviewing it.', 'warning');
     if (activeSubmissionId) openSubmissionPanel(activeSubmissionId);
@@ -921,6 +1153,8 @@ async function toggleSampleComplete(sampleId, checked) {
         instrument: currentInstrumentLabel(),
       });
       await setSampleStatus(sampleId, 'completed', 'Sample completed by ' + engSession.full_name);
+      adjustLabStatsForTransition(prevStatus, 'completed');
+      invalidateCompletedCache();
     } else if (target && target.status === 'completed') {
       // Completed samples must go through the reopen/reanalyse flow so
       // ownership (if saved report existed) and the 3-day window are enforced.
@@ -936,10 +1170,13 @@ async function toggleSampleComplete(sampleId, checked) {
       return;
     } else {
       await setSampleStatus(sampleId, 'assigned', 'Sample reopened by ' + engSession.full_name);
+      adjustLabStatsForTransition(prevStatus, 'assigned');
+      invalidateCompletedCache();
     }
     showToast(checked ? 'Sample marked as complete.' : 'Sample reopened.', 'success');
     renderLabStats();
     renderAssignedSamples();
+    if (isCompletedTabActive()) renderCompletedReports({ force: true });
     if (activeSubmissionId) openSubmissionPanel(activeSubmissionId, { refresh: false });
   } catch (err) {
     showToast('Error updating sample: ' + err.message, 'error');
@@ -974,14 +1211,22 @@ async function handleMarkAllComplete() {
   let successCount = 0;
   let errorCount = 0;
   const targetIds = incomplete.map(s => s.id);
+  const prevStatusById = new Map(incomplete.map(s => [s.id, s.status]));
   const bulkNote = 'Sample completed by ' + engSession.full_name + ' (bulk)';
   const instOpts = { withReport: hasSavedReport, instrument: currentInstrumentLabel() };
   try {
-    await refreshSampleInstrumentUsage();
+    if (typeof refreshSampleInstrumentUsageForSamples === 'function') {
+      await refreshSampleInstrumentUsageForSamples(targetIds);
+    } else {
+      await refreshSampleInstrumentUsage();
+    }
     // Fast path: ONE batch instrument usage upsert + ONE sample UPDATE + ONE batched event insert.
     await recordSampleInstrumentUsageBatch(incomplete, engSession, instOpts);
     successCount = await setSampleStatusBatch(targetIds, 'completed', bulkNote);
     errorCount = targetIds.length - successCount;
+    for (const s of incomplete) {
+      if (s.status === 'completed') adjustLabStatsForTransition(prevStatusById.get(s.id), 'completed');
+    }
   } catch (err) {
     // The bulk statement is all-or-nothing, so nothing was written — replay
     // the original per-sample loop to keep the individual pass/fail counts
@@ -993,6 +1238,7 @@ async function handleMarkAllComplete() {
       try {
         await recordSampleInstrumentUsage(sample, engSession, { ...instOpts, fresh: false });
         await setSampleStatus(sample.id, 'completed', bulkNote);
+        adjustLabStatsForTransition(prevStatusById.get(sample.id), 'completed');
         successCount++;
       } catch (err2) {
         errorCount++;
@@ -1002,6 +1248,8 @@ async function handleMarkAllComplete() {
 
   if (btn) { btn.disabled = false; btn.style.display = 'none'; }
 
+  if (successCount > 0) invalidateCompletedCache();
+
   if (errorCount === 0) {
     showToast('All ' + successCount + ' samples marked complete!', 'success');
   } else {
@@ -1010,6 +1258,7 @@ async function handleMarkAllComplete() {
 
   renderLabStats();
   renderAssignedSamples();
+  if (isCompletedTabActive() && successCount > 0) renderCompletedReports({ force: true });
   if (activeSubmissionId) openSubmissionPanel(activeSubmissionId, { refresh: false });
 }
 
@@ -1127,7 +1376,10 @@ async function handleReopenSubmit() {
   if (btn) { btn.disabled = true; btn.textContent = 'Reopening…'; }
 
   try {
+    const prevStatus = sample.status;
     await reopenSampleForReanalysis(sampleId, reason, note);
+    adjustLabStatsForTransition(prevStatus, 'assigned');
+    invalidateCompletedCache();
     showToast(
       info.withinWindow
         ? 'Sample reopened and back in the pending queue.'
@@ -1137,6 +1389,7 @@ async function handleReopenSubmit() {
     activeReopenSampleId = null;
     renderLabStats();
     renderAssignedSamples();
+    if (isCompletedTabActive()) renderCompletedReports({ force: true });
     if (activeSubmissionId) openSubmissionPanel(activeSubmissionId, { refresh: false });
   } catch (err) {
     showToast('Error reopening sample: ' + err.message, 'error');
@@ -1271,7 +1524,20 @@ async function handleReturnSubmit() {
   if (btn) { btn.disabled = true; btn.textContent = 'Returning…'; }
 
   try {
+    const prevStatusById = new Map(
+      checkedIds.map(id => {
+        const s = getSample(id);
+        return [id, s ? s.status : null];
+      })
+    );
     const result = await returnSamplesToReception(checkedIds, reason, note);
+    for (const id of checkedIds) {
+      const s = getSample(id);
+      if (s && s.status === 'returned') {
+        adjustLabStatsForTransition(prevStatusById.get(id), 'returned');
+      }
+    }
+    if (result.updated > 0) invalidateCompletedCache();
     if (result.failed > 0) {
       showToast(result.updated + ' returned, ' + result.failed + ' failed: ' + result.errors[0], 'warning');
     } else {
@@ -1281,6 +1547,7 @@ async function handleReturnSubmit() {
     renderLabStats();
     renderAssignedSamples();
     renderReturnedSubmissions();
+    if (isCompletedTabActive() && result.updated > 0) renderCompletedReports({ force: true });
     if (activeSubmissionId) openSubmissionPanel(activeSubmissionId, { refresh: false });
   } catch (err) {
     showToast('Error returning sample(s): ' + err.message, 'error');
@@ -4009,16 +4276,19 @@ async function toggleSampleProgress(sampleId, toProgress) {
   try {
     const sample = getSample(sampleId);
     if (!sample) throw new Error('Sample not found. Refresh and try again.');
+    const prevStatus = sample.status;
     if (toProgress) {
       // Claim first: throws when another analyst already owns the sample,
       // so the status never changes without an analyst row behind it.
       await claimSampleAnalyst(sample, engSession);
       await setSampleStatus(sampleId, 'in_progress', 'Marked in progress by ' + engSession.full_name);
+      adjustLabStatsForTransition(prevStatus, 'in_progress');
     } else {
       // Release first: throws when the sample was toggled by someone else.
       await releaseSampleAnalyst(sample, engSession);
       await updateSample(sampleId, { status: 'received' });
       await logEvent(sampleId, 'received', 'Reverted to received by ' + engSession.full_name);
+      adjustLabStatsForTransition(prevStatus, 'received');
     }
     renderLabStats();
     renderAssignedSamples();
@@ -4044,9 +4314,13 @@ async function toggleAllSamplesProgress(submissionId) {
   // Permission pass — only samples nobody has claimed yet, or that the
   // current user claimed themselves, or that were released back to
   // Received / reset to Assigned (any analyst can claim a released or
-  // assigned sample). Refresh ONCE for the whole batch so claims made by
-  // other users since page load are respected.
-  await refreshSampleAnalysts();
+  // assigned sample). Refresh ONLY the target samples' claims instead of
+  // downloading the entire sample_analysts table.
+  if (typeof refreshSampleAnalystsForSamples === 'function') {
+    await refreshSampleAnalystsForSamples(targets.map(t => t.id));
+  } else {
+    await refreshSampleAnalysts();
+  }
   const eligible = targets.filter(s => {
     const a = getSampleAnalyst(s.id);
     return !a || a.analyst_id === engSession.id || a.status === 'received' || s.status === 'assigned' || s.status === 'received';
@@ -4061,6 +4335,8 @@ async function toggleAllSamplesProgress(submissionId) {
   }
 
   let done = 0, failed = 0;
+  const prevStatusById = new Map(eligible.map(s => [s.id, s.status]));
+  const nextStatus = toProgress ? 'in_progress' : 'received';
   const progressNote = 'Marked in progress by ' + engSession.full_name;
   const receivedNote = 'Reverted to received by ' + engSession.full_name;
 
@@ -4075,6 +4351,9 @@ async function toggleAllSamplesProgress(submissionId) {
       await releaseSampleAnalystBatch(eligible, engSession);
       // 'received' has no `received_at` column — mirror updateSample({status:'received'}).
       await setSampleStatusBatch(eligible.map(s => s.id), 'received', receivedNote, { stampStatusAt: false });
+    }
+    for (const s of eligible) {
+      adjustLabStatsForTransition(prevStatusById.get(s.id), nextStatus);
     }
     done = eligible.length;
   } catch (err) {
@@ -4094,6 +4373,7 @@ async function toggleAllSamplesProgress(submissionId) {
           await updateSample(s.id, { status: 'received' });
           await logEvent(s.id, 'received', receivedNote);
         }
+        adjustLabStatsForTransition(prevStatusById.get(s.id), nextStatus);
         done++;
       } catch (err2) {
         failed++;

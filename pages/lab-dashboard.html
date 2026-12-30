@@ -724,9 +724,12 @@
         <div class="table-wrap">
           <div class="table-toolbar">
             <span class="table-toolbar-title">Completed Reports</span>
-            <div class="search-box">
-              <span>🔍</span>
-              <input type="text" id="completed-search" placeholder="Search by number or name…" />
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+              <span id="completed-summary" style="font-size:0.78rem;color:var(--txt-muted);"></span>
+              <div class="search-box">
+                <span>🔍</span>
+                <input type="text" id="completed-search" placeholder="Search by number or name…" />
+              </div>
             </div>
           </div>
           <table>
@@ -738,6 +741,11 @@
             </thead>
             <tbody id="completed-tbody"></tbody>
           </table>
+          <div class="pagination-container" id="completed-pagination" style="display:none;">
+            <button id="completedPrevBtn" type="button" disabled>← Previous</button>
+            <span class="page-indicator" id="completedPageIndicator">Page 1 of 1</span>
+            <button id="completedNextBtn" type="button" disabled>Next →</button>
+          </div>
         </div>
       </div>
 

@@ -19,6 +19,10 @@ const DB = {
   sampleInstrumentUsage: [],
   systemState: { nextSubmissionId: 1001, submissionYear: null },
   elements: [],
+  labStats: null,
+  labEngineerMode: false,
+  labEngineerLabId: null,
+  labEngineerHistoryLoaded: false,
 };
 
 // ── Test Types (analytical categories) ──────────────────────────
@@ -168,12 +172,40 @@ function parseNoticeState(stateMap) {
   };
 }
 
+// ── Shared cache helper for partial/scoped refreshes ──────────
+function _replaceRowsInCache(tableKey, shouldRemoveFn, incomingRows) {
+  const existing = Array.isArray(DB[tableKey]) ? DB[tableKey] : [];
+  const kept = existing.filter(row => !shouldRemoveFn(row));
+  DB[tableKey] = kept.concat(incomingRows || []);
+}
+
+function _applySystemStateRows(stateData) {
+  if (stateData && stateData.length > 0) {
+    const stateMap = {};
+    stateData.forEach(s => { stateMap[s.key] = s.value; });
+    DB.systemState.nextSubmissionId = parseInt(stateMap.nextSubmissionId, 10) || 1001;
+    DB.systemState.submissionYear = stateMap.submissionYear ? parseInt(stateMap.submissionYear, 10) : null;
+    DB.systemState.notice = parseNoticeState(stateMap);
+  } else {
+    DB.systemState.notice = parseNoticeState({});
+  }
+}
+
+function _normaliseCoreBooleans() {
+  DB.users = DB.users.map(u => ({ ...u, active: u.active === true || u.active === 'true' }));
+  DB.labs  = DB.labs.map(l  => ({ ...l, active: l.active === true || l.active === 'true' }));
+  DB.tests = DB.tests.map(t  => ({ ...t, active: t.active === true || t.active === 'true' }));
+}
+
 // ── DB initialisation ─────────────────────────────────────────
 async function initDB(options = {}) {
   const opts = options || {};
   const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
   const runConnectionCheck = opts.skipConnectionCheck === false;
-  const TOTAL_STEPS = runConnectionCheck ? 14 : 13; // optional connection check + 13 parallel table fetches
+  const isLabEngMode = opts.mode === 'lab_engineer' && !!opts.labId;
+  const TOTAL_STEPS = isLabEngMode
+    ? (runConnectionCheck ? 7 : 6)
+    : (runConnectionCheck ? 14 : 13);
   let completedSteps = 0;
 
   const report = (label) => {
@@ -225,6 +257,65 @@ async function initDB(options = {}) {
     }
   };
 
+  // ── Phase 2 lightweight startup for Lab Engineer dashboard ──
+  // Fetches only core metadata + this lab's active/returned samples + server
+  // status counts. Completed reports are paginated on demand; submission details
+  // load per-submission when clicked; Analyst Progress lazy-loads history.
+  if (isLabEngMode && typeof supabaseFetchLabActiveSamples === 'function' && typeof supabaseFetchLabSampleStats === 'function') {
+    DB.labEngineerMode = true;
+    DB.labEngineerLabId = opts.labId;
+    DB.labEngineerHistoryLoaded = false;
+
+    const [users, labs, tests, stateData, activeSamples, labStats] = await Promise.all([
+      fetchRequired('users', 'Loaded staff accounts', USER_PUBLIC_COLUMNS),
+      fetchRequired('labs', 'Loaded laboratory directory'),
+      fetchRequired('tests', 'Loaded analytical tests'),
+      fetchRequired('system_state', 'Loaded system settings'),
+      supabaseFetchLabActiveSamples(opts.labId).then(res => { report('Loaded active samples'); return res; }),
+      supabaseFetchLabSampleStats(opts.labId).then(res => { report('Loaded lab statistics'); return res; }),
+    ]);
+
+    if (activeSamples !== null && labStats !== null) {
+      DB.users   = users || [];
+      DB.labs    = labs  || [];
+      DB.tests   = tests || [];
+      DB.samples = activeSamples || [];
+      DB.reports = [];
+      DB.events  = [];
+      DB.submissions = [];
+      DB.savedReports = [];
+      DB.muReports = [];
+      DB.muSampleMasses = [];
+      DB.sampleAnalysts = [];
+      DB.sampleInstrumentUsage = [];
+      DB.labStats = {
+        total: Number(labStats.total) || 0,
+        assigned: Number(labStats.assigned) || 0,
+        in_progress: Number(labStats.in_progress) || 0,
+        done: Number(labStats.done) || 0,
+        returned: Number(labStats.returned) || 0,
+      };
+      _applySystemStateRows(stateData);
+      _normaliseCoreBooleans();
+
+      console.log('[DB] Lab Engineer lightweight load complete. Active samples:', DB.samples.length, 'Total in lab:', DB.labStats.total);
+      window.__garlDbReady = true;
+      document.dispatchEvent(new CustomEvent('garl:db-ready'));
+      return;
+    }
+
+    // RPC migration not installed yet — fall through transparently to full load.
+    console.warn('[DB] Lab Engineer RPCs not installed — run sql/completed_submissions_rpc.sql to reduce API calls. Falling back to full load.');
+    DB.labStats = null;
+    DB.labEngineerMode = false;
+    DB.labEngineerHistoryLoaded = true;
+  } else {
+    DB.labStats = null;
+    DB.labEngineerMode = false;
+    DB.labEngineerLabId = null;
+    DB.labEngineerHistoryLoaded = true;
+  }
+
   // Load all 13 tables from Supabase in parallel
   const [
     users,
@@ -269,21 +360,8 @@ async function initDB(options = {}) {
   DB.sampleAnalysts = analysts || [];
   DB.sampleInstrumentUsage = usages || [];
 
-  // Load system state
-  if (stateData && stateData.length > 0) {
-    const stateMap = {};
-    stateData.forEach(s => { stateMap[s.key] = s.value; });
-    DB.systemState.nextSubmissionId = parseInt(stateMap.nextSubmissionId, 10) || 1001;
-    DB.systemState.submissionYear = stateMap.submissionYear ? parseInt(stateMap.submissionYear, 10) : null;
-    DB.systemState.notice = parseNoticeState(stateMap);
-  } else {
-    DB.systemState.notice = parseNoticeState({});
-  }
-
-  // Normalise boolean fields
-  DB.users  = DB.users.map(u => ({ ...u, active: u.active === true || u.active === 'true' }));
-  DB.labs   = DB.labs.map(l  => ({ ...l, active: l.active === true || l.active === 'true' }));
-  DB.tests  = DB.tests.map(t  => ({ ...t, active: t.active === true || t.active === 'true' }));
+  _applySystemStateRows(stateData);
+  _normaliseCoreBooleans();
 
   console.log('[DB] Load complete. Users:', DB.users.length, 'Labs:', DB.labs.length, 'Samples:', DB.samples.length);
 
@@ -1738,6 +1816,230 @@ async function refreshSavedReports() {
     console.warn('[DB] saved_reports refresh failed:', err.message);
   }
   return DB.savedReports;
+}
+
+/** Refresh ONLY one submission's saved_reports rows (Phase 1/2). */
+async function refreshSavedReportsForSubmission(fullSubId) {
+  if (!fullSubId) return [];
+  if (!supabaseClient || typeof supabaseFetchByEq !== 'function') {
+    return getSavedReportsForSubmission(fullSubId);
+  }
+  try {
+    const rows = await supabaseFetchByEq('saved_reports', 'submission_id', fullSubId);
+    _replaceRowsInCache('savedReports', r => r.submission_id === fullSubId, rows || []);
+    return rows || [];
+  } catch (err) {
+    console.warn('[DB] saved_reports targeted refresh failed:', err.message);
+    return getSavedReportsForSubmission(fullSubId);
+  }
+}
+
+/** Refresh ONLY sample_analysts rows for the given sample IDs. */
+async function refreshSampleAnalystsForSamples(sampleIds) {
+  const ids = [...new Set((sampleIds || []).filter(Boolean))];
+  if (!ids.length) return [];
+  if (!supabaseClient || typeof supabaseFetchByIn !== 'function') {
+    return refreshSampleAnalysts();
+  }
+  const idSet = new Set(ids);
+  try {
+    const rows = await supabaseFetchByIn('sample_analysts', 'sample_id', ids);
+    _replaceRowsInCache('sampleAnalysts', r => idSet.has(r.sample_id), rows || []);
+    return rows || [];
+  } catch (err) {
+    console.warn('[DB] sample_analysts targeted refresh failed:', err.message);
+    return [];
+  }
+}
+
+/** Refresh ONLY sample_instrument_usage rows for the given sample IDs. */
+async function refreshSampleInstrumentUsageForSamples(sampleIds) {
+  const ids = [...new Set((sampleIds || []).filter(Boolean))];
+  if (!ids.length) return [];
+  if (!supabaseClient || typeof supabaseFetchByIn !== 'function') {
+    return refreshSampleInstrumentUsage();
+  }
+  const idSet = new Set(ids);
+  try {
+    const rows = await supabaseFetchByIn('sample_instrument_usage', 'sample_id', ids);
+    _replaceRowsInCache('sampleInstrumentUsage', r => idSet.has(r.sample_id), rows || []);
+    return rows || [];
+  } catch (err) {
+    console.warn('[DB] sample_instrument_usage targeted refresh failed:', err.message);
+    return [];
+  }
+}
+
+/**
+ * Refresh active/returned submissions and server counts for one lab (Phase 2).
+ * Falls back to full table refresh if the RPCs are not installed yet.
+ */
+async function refreshLabActiveData(labId) {
+  if (!labId) return;
+  if (typeof supabaseFetchLabActiveSamples === 'function' && typeof supabaseFetchLabSampleStats === 'function' && DB.labEngineerMode) {
+    const [activeSamples, labStats] = await Promise.all([
+      supabaseFetchLabActiveSamples(labId),
+      supabaseFetchLabSampleStats(labId),
+    ]);
+    if (activeSamples !== null && labStats !== null) {
+      if (DB.labEngineerHistoryLoaded) {
+        // Merge updated active rows without dropping cached completed history.
+        const activeIds = new Set(activeSamples.map(s => s.id));
+        const activeSubIds = new Set(activeSamples.map(s => s.submissionId).filter(Boolean));
+        _replaceRowsInCache(
+          'samples',
+          s => s.lab_id === labId && (activeIds.has(s.id) || (s.submissionId && activeSubIds.has(s.submissionId))),
+          activeSamples
+        );
+      } else {
+        // Keep only non-lab rows + any completed submissions previously opened via side panel.
+        const activeSubIds = new Set(activeSamples.map(s => s.submissionId).filter(Boolean));
+        const activeIds = new Set(activeSamples.map(s => s.id));
+        _replaceRowsInCache(
+          'samples',
+          s => s.lab_id === labId && (
+            activeIds.has(s.id) ||
+            (s.submissionId && activeSubIds.has(s.submissionId)) ||
+            !isSampleDone(s)
+          ),
+          activeSamples
+        );
+      }
+      DB.labStats = {
+        total: Number(labStats.total) || 0,
+        assigned: Number(labStats.assigned) || 0,
+        in_progress: Number(labStats.in_progress) || 0,
+        done: Number(labStats.done) || 0,
+        returned: Number(labStats.returned) || 0,
+      };
+      return;
+    }
+  }
+  await Promise.all([refreshTable('samples'), refreshSampleAnalysts(), refreshSampleInstrumentUsage()]);
+}
+
+/**
+ * Fetch and merge ALL data needed for a single submission side panel
+ * (samples, analyst claims, instrument usage, reports, events, saved reports,
+ * saved MU reports, and MU sample masses) without downloading full tables.
+ */
+async function refreshSubmissionDetails(submissionId, labId) {
+  if (!submissionId) return;
+  if (!supabaseClient || typeof supabaseFetchByFilters !== 'function' || typeof supabaseFetchByIn !== 'function') {
+    await Promise.all([refreshSampleAnalysts(), refreshSampleInstrumentUsage(), refreshSavedReports()]);
+    return;
+  }
+
+  let subSamples = [];
+  if (submissionId === 'standalone') {
+    subSamples = DB.samples.filter(s => (!s.submissionId || s.submissionId === '') && (!labId || s.lab_id === labId));
+  } else {
+    const filters = labId ? { submissionId, lab_id: labId } : { submissionId };
+    subSamples = (await supabaseFetchByFilters('samples', filters)) || [];
+    _replaceRowsInCache(
+      'samples',
+      s => s.submissionId === submissionId && (!labId || s.lab_id === labId),
+      subSamples
+    );
+  }
+
+  if (!subSamples.length) return;
+
+  const sampleIds = subSamples.map(s => s.id).filter(Boolean);
+  const sampleIdSet = new Set(sampleIds);
+
+  // Derive fullSubmissionId identically to getFullSubmissionId()
+  const sorted = [...subSamples].sort((a, b) => {
+    const aSeq = (a.sampleId || '').split('-').pop() || '';
+    const bSeq = (b.sampleId || '').split('-').pop() || '';
+    return aSeq.localeCompare(bSeq, undefined, { numeric: true });
+  });
+  const firstSampleId = sorted[0] ? (sorted[0].sampleId || sorted[0].sampleNumber || '') : '';
+  const fullSubId = getFullSubmissionId({ submissionId, firstSampleId });
+
+  const safeFetch = async (fn, label) => {
+    try {
+      return (await fn()) || [];
+    } catch (err) {
+      console.warn('[DB] Scoped fetch skipped for ' + label + ':', err.message);
+      return null;
+    }
+  };
+
+  const [analysts, usages, reports, events, savedReports, muReports, muMasses] = await Promise.all([
+    safeFetch(() => supabaseFetchByIn('sample_analysts', 'sample_id', sampleIds), 'sample_analysts'),
+    safeFetch(() => supabaseFetchByIn('sample_instrument_usage', 'sample_id', sampleIds), 'sample_instrument_usage'),
+    safeFetch(() => supabaseFetchByIn('reports', 'sample_id', sampleIds), 'reports'),
+    safeFetch(() => supabaseFetchByIn('events', 'sample_id', sampleIds), 'events'),
+    fullSubId ? safeFetch(() => supabaseFetchByEq('saved_reports', 'submission_id', fullSubId), 'saved_reports') : Promise.resolve([]),
+    fullSubId ? safeFetch(() => supabaseFetchByEq('saved_mu_reports', 'submission_id', fullSubId), 'saved_mu_reports') : Promise.resolve([]),
+    fullSubId ? safeFetch(() => supabaseFetchByEq('mu_sample_masses', 'submission_id', fullSubId), 'mu_sample_masses') : Promise.resolve([]),
+  ]);
+
+  if (analysts !== null)     _replaceRowsInCache('sampleAnalysts', r => sampleIdSet.has(r.sample_id), analysts);
+  if (usages !== null)       _replaceRowsInCache('sampleInstrumentUsage', r => sampleIdSet.has(r.sample_id), usages);
+  if (reports !== null)      _replaceRowsInCache('reports', r => sampleIdSet.has(r.sample_id), reports);
+  if (events !== null)       _replaceRowsInCache('events', r => sampleIdSet.has(r.sample_id), events);
+  if (savedReports !== null && fullSubId) _replaceRowsInCache('savedReports', r => r.submission_id === fullSubId, savedReports);
+  if (muReports !== null && fullSubId)    _replaceRowsInCache('muReports', r => r.submission_id === fullSubId, muReports);
+  if (muMasses !== null && fullSubId)     _replaceRowsInCache('muSampleMasses', r => r.submission_id === fullSubId, muMasses);
+}
+
+/**
+ * Lazy-load full history for ONE lab when the Analyst Progress tab is opened.
+ * Scoped to lab_id wherever possible (samples, sample_instrument_usage, saved_reports).
+ */
+async function ensureLabHistoryLoaded(labId, opts = {}) {
+  const force = !!(opts && opts.force);
+  if (!DB.labEngineerMode || (DB.labEngineerHistoryLoaded && !force)) {
+    if (!DB.labEngineerMode) {
+      await Promise.allSettled([
+        refreshTable('samples'),
+        refreshSampleAnalysts(),
+        refreshSampleInstrumentUsage(),
+        refreshTable('users'),
+      ]);
+    }
+    return;
+  }
+
+  const USER_PUBLIC_COLUMNS = 'id,username,role,lab_id,full_name,created_by,active,created_at,auth_uid';
+  const safeFetch = async (fn, label) => {
+    try {
+      return await fn();
+    } catch (err) {
+      console.warn('[DB] History load skipped for ' + label + ':', err.message);
+      return null;
+    }
+  };
+
+  const [labSamples, analysts, usages, labSavedReports, users] = await Promise.all([
+    safeFetch(() => supabaseFetchByEq('samples', 'lab_id', labId), 'samples'),
+    safeFetch(() => supabaseFetch('sample_analysts'), 'sample_analysts'),
+    safeFetch(() => supabaseFetchByEq('sample_instrument_usage', 'lab_id', labId), 'sample_instrument_usage'),
+    safeFetch(() => supabaseFetchByEq('saved_reports', 'lab_id', labId), 'saved_reports'),
+    safeFetch(() => supabaseFetch('users', USER_PUBLIC_COLUMNS), 'users'),
+  ]);
+
+  if (labSamples !== null) _replaceRowsInCache('samples', s => s.lab_id === labId, labSamples);
+  if (analysts !== null) DB.sampleAnalysts = analysts;
+  if (usages !== null) _replaceRowsInCache('sampleInstrumentUsage', u => u.lab_id === labId, usages);
+  if (labSavedReports !== null) _replaceRowsInCache('savedReports', r => r.lab_id === labId, labSavedReports);
+  if (users !== null) DB.users = users.map(u => ({ ...u, active: u.active === true || u.active === 'true' }));
+
+  // Also grab any legacy saved_reports whose lab_id is empty for this lab's analysts
+  // only if labSavedReports loaded cleanly and DB.savedReports might miss them.
+  if (labSamples !== null) {
+    DB.labEngineerHistoryLoaded = true;
+    // Recompute exact labStats from the full lab sample list so counts are guaranteed synced
+    DB.labStats = {
+      total: labSamples.length,
+      assigned: labSamples.filter(isSampleActionable).length,
+      in_progress: labSamples.filter(s => s.status === 'in_progress').length,
+      done: labSamples.filter(isSampleDone).length,
+      returned: labSamples.filter(isSampleReturned).length,
+    };
+  }
 }
 
 /* ── Workflow queries ────────────────────────────────────────── */

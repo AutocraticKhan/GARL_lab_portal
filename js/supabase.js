@@ -241,6 +241,158 @@ async function supabaseFindOne(table, column, value, columns = '*') {
   }
 }
 
+/**
+ * Fetch rows from `table` matching a single equality filter (paged safely).
+ */
+async function supabaseFetchByEq(table, column, value, columns = '*') {
+  if (!supabaseClient) return null;
+  try {
+    const orderCol = TABLE_ORDER_COLUMNS[table] || 'id';
+    const rows = [];
+    for (let page = 0; page < SUPABASE_MAX_PAGES; page++) {
+      const from = page * SUPABASE_PAGE_SIZE;
+      const to = from + SUPABASE_PAGE_SIZE - 1;
+      const { data, error } = await supabaseClient
+        .from(table)
+        .select(columns)
+        .eq(column, value)
+        .order(orderCol, { ascending: true })
+        .range(from, to);
+      if (error) throw error;
+      const batch = data || [];
+      rows.push(...batch);
+      if (batch.length < SUPABASE_PAGE_SIZE) break;
+    }
+    return rows;
+  } catch (err) {
+    console.error(`[SUPABASE] Error fetching ${table} where ${column}=${value}:`, err);
+    throw err;
+  }
+}
+
+/**
+ * Fetch rows from `table` matching multiple equality filters (object map).
+ */
+async function supabaseFetchByFilters(table, filters, columns = '*') {
+  if (!supabaseClient) return null;
+  try {
+    const orderCol = TABLE_ORDER_COLUMNS[table] || 'id';
+    const entries = Object.entries(filters || {});
+    const rows = [];
+    for (let page = 0; page < SUPABASE_MAX_PAGES; page++) {
+      const from = page * SUPABASE_PAGE_SIZE;
+      const to = from + SUPABASE_PAGE_SIZE - 1;
+      let query = supabaseClient.from(table).select(columns);
+      for (const [col, val] of entries) {
+        query = query.eq(col, val);
+      }
+      const { data, error } = await query
+        .order(orderCol, { ascending: true })
+        .range(from, to);
+      if (error) throw error;
+      const batch = data || [];
+      rows.push(...batch);
+      if (batch.length < SUPABASE_PAGE_SIZE) break;
+    }
+    return rows;
+  } catch (err) {
+    console.error(`[SUPABASE] Error fetching ${table} with filters:`, err);
+    throw err;
+  }
+}
+
+/**
+ * Fetch rows from `table` where `column` is in `values` (chunked in parallel).
+ */
+async function supabaseFetchByIn(table, column, values, columns = '*') {
+  if (!supabaseClient) return null;
+  const list = [...new Set((values || []).filter(Boolean))];
+  if (!list.length) return [];
+  try {
+    const orderCol = TABLE_ORDER_COLUMNS[table] || 'id';
+    const chunks = _chunkArray(list);
+    const results = await Promise.all(chunks.map(async (chunk) => {
+      const { data, error } = await supabaseClient
+        .from(table)
+        .select(columns)
+        .in(column, chunk)
+        .order(orderCol, { ascending: true });
+      if (error) throw error;
+      return data || [];
+    }));
+    return results.flat();
+  } catch (err) {
+    console.error(`[SUPABASE] Error fetching ${table} by ${column} IN:`, err);
+    throw err;
+  }
+}
+
+/**
+ * Fetch server-side sample status counts for one lab (Phase 2).
+ * Returns null if garl_get_lab_sample_stats RPC is not installed yet.
+ */
+async function supabaseFetchLabSampleStats(labId) {
+  if (!supabaseClient || typeof supabaseClient.rpc !== 'function' || !labId) return null;
+  const { data, error } = await supabaseClient.rpc('garl_get_lab_sample_stats', {
+    p_lab_id: labId,
+  });
+  if (error) {
+    if (_isMissingRpcError(error)) return null;
+    throw error;
+  }
+  return data || null;
+}
+
+/**
+ * Fetch active/returned submissions' full sample sets for one lab (Phase 2).
+ * Paged via PostgREST range so labs with >1000 active samples are never truncated.
+ * Returns null if garl_get_lab_active_samples RPC is not installed yet.
+ */
+async function supabaseFetchLabActiveSamples(labId) {
+  if (!supabaseClient || typeof supabaseClient.rpc !== 'function' || !labId) return null;
+  const rows = [];
+  for (let page = 0; page < SUPABASE_MAX_PAGES; page++) {
+    const from = page * SUPABASE_PAGE_SIZE;
+    const to = from + SUPABASE_PAGE_SIZE - 1;
+    const { data, error } = await supabaseClient
+      .rpc('garl_get_lab_active_samples', { p_lab_id: labId })
+      .order('id', { ascending: true })
+      .range(from, to);
+    if (error) {
+      if (_isMissingRpcError(error)) return null;
+      throw error;
+    }
+    const batch = data || [];
+    rows.push(...batch);
+    if (batch.length < SUPABASE_PAGE_SIZE) break;
+  }
+  return rows;
+}
+
+/**
+ * Fetch one paginated & searched page of completed submissions for a lab (Phase 1).
+ * Returns null if garl_get_completed_submissions_page RPC is not installed yet.
+ */
+async function supabaseFetchCompletedSubmissionsPage({ labId, search = '', page = 1, pageSize = 20 } = {}) {
+  if (!supabaseClient || typeof supabaseClient.rpc !== 'function' || !labId) return null;
+  const { data, error } = await supabaseClient.rpc('garl_get_completed_submissions_page', {
+    p_lab_id: labId,
+    p_search: String(search || '').trim(),
+    p_page: Math.max(1, parseInt(page, 10) || 1),
+    p_page_size: Math.min(100, Math.max(1, parseInt(pageSize, 10) || 20)),
+  });
+  if (error) {
+    if (_isMissingRpcError(error)) return null;
+    throw error;
+  }
+  return {
+    rows: Array.isArray(data?.rows) ? data.rows : [],
+    total_count: Number(data?.total_count) || 0,
+    page: Number(data?.page) || Math.max(1, parseInt(page, 10) || 1),
+    page_size: Number(data?.page_size) || Math.min(100, Math.max(1, parseInt(pageSize, 10) || 20)),
+  };
+}
+
 // ── Connection health check ───────────────────────────────────
 // Login-independent probe: hits an endpoint that only requires the
 // publishable API key — no table rows, no RLS, no user session.
