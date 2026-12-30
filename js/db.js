@@ -172,7 +172,8 @@ function parseNoticeState(stateMap) {
 async function initDB(options = {}) {
   const opts = options || {};
   const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
-  const TOTAL_STEPS = 14; // 1 connection check + 13 parallel table fetches
+  const runConnectionCheck = opts.skipConnectionCheck === false;
+  const TOTAL_STEPS = runConnectionCheck ? 14 : 13; // optional connection check + 13 parallel table fetches
   let completedSteps = 0;
 
   const report = (label) => {
@@ -186,14 +187,15 @@ async function initDB(options = {}) {
     throw new Error('Supabase client could not be initialized. Check your connection settings.');
   }
 
-  // Check connection (login page may already have verified it)
-  if (!opts.skipConnectionCheck) {
+  // Only run the separate health probe when explicitly requested — otherwise
+  // the parallel table fetches below verify connectivity without an extra RTT.
+  if (runConnectionCheck) {
     const health = await checkSupabaseConnection();
     if (!health.connected) {
       throw new Error('Cannot connect to database: ' + (health.error?.message || health.message || 'Unknown error'));
     }
+    report('Connected to database');
   }
-  report('Connected to database');
 
   console.log('[DB] Supabase connected. Loading data from cloud...');
 
@@ -338,10 +340,10 @@ async function deleteLab(id) {
   if (engineers.length) throw new Error(`Cannot delete: ${engineers.length} active engineer(s) assigned.`);
   const pending = DB.samples.filter(s => s.lab_id === id && !isSampleDone(s));
   if (pending.length) throw new Error(`Cannot delete: ${pending.length} pending sample(s) in this lab.`);
-  // Cascade-delete all tests belonging to this lab
+  // Cascade-delete all tests belonging to this lab in a single batched request
   const labTests = DB.tests.filter(t => t.lab_id === id);
-  for (const t of labTests) {
-    await supabaseDelete('tests', t.id);
+  if (labTests.length) {
+    await supabaseDeleteMany('tests', labTests.map(t => t.id));
   }
   DB.tests = DB.tests.filter(t => t.lab_id !== id);
   const ok = await supabaseDelete('labs', id);
@@ -654,15 +656,7 @@ async function reopenSampleForReanalysis(sampleId, reason = '', note = '') {
    The original completed sample and its report are left untouched.
    ============================================================ */
 
-/**
- * Create a re-analysis revision sample for a completed sample.
- * @param {object} originalSample - the completed sample to re-analyse
- * @param {string} reason - reason for re-analysis
- * @param {string} [note] - optional free-text note
- * @param {object} [actor] - user performing the action
- * @returns {Promise<object>} the created revision sample
- */
-async function createReanalysisSample(originalSample, reason = '', note = '', actor) {
+function _computeNextRevisionId(originalSample, existingSampleIds) {
   const rawId = originalSample.sampleId || originalSample.sampleNumber || originalSample.id;
   if (!rawId) throw new Error('Original sample has no usable ID.');
 
@@ -673,27 +667,27 @@ async function createReanalysisSample(originalSample, reason = '', note = '', ac
 
   // Find existing revision samples for this base id (e.g. baseId-R1, baseId-R2)
   const revisionPrefix = baseId + '-R';
-  const existingRevisions = DB.samples.filter(s =>
-    s.sampleId && s.sampleId.startsWith(revisionPrefix)
-  );
-
-  let nextRev = 1;
-  if (existingRevisions.length) {
-    const nums = existingRevisions.map(s => {
-      const match = s.sampleId.match(/-R(\d+)$/);
-      return match ? parseInt(match[1], 10) : 0;
-    });
-    nextRev = Math.max(...nums) + 1;
+  let maxRev = 0;
+  for (const sid of existingSampleIds) {
+    if (sid && sid.startsWith(revisionPrefix)) {
+      const match = sid.match(/-R(\d+)$/);
+      if (match) {
+        const num = parseInt(match[1], 10);
+        if (num > maxRev) maxRev = num;
+      }
+    }
   }
 
-  const revisionId = baseId + '-R' + nextRev;
-
-  // Guard against duplicates
-  if (DB.samples.some(s => s.sampleId === revisionId)) {
+  const revisionId = baseId + '-R' + (maxRev + 1);
+  if (existingSampleIds.has(revisionId)) {
     throw new Error('Revision sample ' + revisionId + ' already exists.');
   }
+  return revisionId;
+}
 
-  const revisionSample = {
+function buildReanalysisSampleRow(originalSample, revisionId, note = '') {
+  const now = new Date().toISOString();
+  return {
     id: generateId('smp'),
     sampleId: revisionId,
     submissionId: originalSample.submissionId,
@@ -715,10 +709,24 @@ async function createReanalysisSample(originalSample, reason = '', note = '', ac
     collected_by: originalSample.collected_by || '',
     lab_id: originalSample.lab_id || '',
     notes: (originalSample.notes || '') + (note ? ' | Re-analysis note: ' + note : ''),
-    created_at: new Date().toISOString(),
-    assigned_at: new Date().toISOString(),
+    created_at: now,
+    assigned_at: now,
     completed_at: null,
   };
+}
+
+/**
+ * Create a re-analysis revision sample for a completed sample.
+ * @param {object} originalSample - the completed sample to re-analyse
+ * @param {string} reason - reason for re-analysis
+ * @param {string} [note] - optional free-text note
+ * @param {object} [actor] - user performing the action
+ * @returns {Promise<object>} the created revision sample
+ */
+async function createReanalysisSample(originalSample, reason = '', note = '', actor) {
+  const existingIds = new Set(DB.samples.map(s => s.sampleId).filter(Boolean));
+  const revisionId = _computeNextRevisionId(originalSample, existingIds);
+  const revisionSample = buildReanalysisSampleRow(originalSample, revisionId, note);
 
   const ok = await supabaseUpsert('samples', revisionSample);
   if (!ok) throw new Error('Failed to create revision sample in database');
@@ -730,6 +738,49 @@ async function createReanalysisSample(originalSample, reason = '', note = '', ac
     (reason ? ' — ' + reason : ''));
 
   return revisionSample;
+}
+
+/**
+ * Create re-analysis revision samples for MANY completed samples with ONE
+ * bulk upsert + ONE batched event insert instead of 2 sequential calls per
+ * sample. Falls back to createReanalysisSample() row-by-row if the bulk
+ * upsert fails (DB.samples is left untouched on bulk failure).
+ */
+async function createReanalysisSamplesBatch(originalSamples, reason = '', note = '', actor) {
+  const list = (originalSamples || []).filter(Boolean);
+  if (!list.length) return [];
+
+  const existingIds = new Set(DB.samples.map(s => s.sampleId).filter(Boolean));
+  const rows = [];
+  const actorName = actor ? actor.full_name : 'Receptionist';
+  const events = [];
+
+  for (const originalSample of list) {
+    const revisionId = _computeNextRevisionId(originalSample, existingIds);
+    existingIds.add(revisionId);
+    rows.push(buildReanalysisSampleRow(originalSample, revisionId, note));
+    events.push({
+      sample_id: originalSample.id,
+      type: 'reanalyse_assign',
+      note: 'Assigned revision ' + revisionId + ' for re-analysis by ' + actorName +
+        (reason ? ' — ' + reason : ''),
+    });
+  }
+
+  try {
+    const ok = await supabaseUpsert('samples', rows);
+    if (!ok) throw new Error('Failed to create revision samples in database');
+    DB.samples.push(...rows);
+    await logEventBatch(events);
+    return rows;
+  } catch (err) {
+    console.warn('[DB] Bulk revision sample insert failed, retrying per sample:', err.message);
+    const created = [];
+    for (const originalSample of list) {
+      created.push(await createReanalysisSample(originalSample, reason, note, actor));
+    }
+    return created;
+  }
 }
 
 /* ============================================================
@@ -1057,26 +1108,42 @@ async function restoreArchivedSamples(sampleIds, note) {
 async function markSavedReportsStale(fullSubmissionId) {
   if (!fullSubmissionId) return 0;
   const stamp = new Date().toISOString();
+  const patch = { is_stale: true, updated_at: stamp };
   const targets = DB.savedReports.filter(r => r.submission_id === fullSubmissionId && !r.is_stale);
-  for (const r of targets) {
-    try {
-      await supabaseUpdate('saved_reports', r.id, { is_stale: true, updated_at: stamp });
-      r.is_stale = true;
-    } catch (err) {
-      console.warn('[DB] Could not flag saved report as stale:', err.message);
-    }
-  }
-  // Same staleness flag for the saved Measurement Uncertainty report (if any).
   const muTargets = (DB.muReports || []).filter(r => r.submission_id === fullSubmissionId && !r.is_stale);
-  for (const r of muTargets) {
-    try {
-      await supabaseUpdate('saved_mu_reports', r.id, { is_stale: true, updated_at: stamp });
-      r.is_stale = true;
-    } catch (err) {
-      console.warn('[DB] Could not flag saved MU report as stale:', err.message);
-    }
+
+  const tasks = [];
+  if (targets.length) {
+    tasks.push(
+      supabaseUpdateMany('saved_reports', targets.map(r => r.id), patch)
+        .then(ok => {
+          if (!ok) throw new Error('Update was rejected by the database');
+          targets.forEach(r => { r.is_stale = true; r.updated_at = stamp; });
+          return targets.length;
+        })
+        .catch(err => {
+          console.warn('[DB] Could not flag saved report as stale:', err.message);
+          return 0;
+        })
+    );
   }
-  return targets.length + muTargets.length;
+  if (muTargets.length) {
+    tasks.push(
+      supabaseUpdateMany('saved_mu_reports', muTargets.map(r => r.id), patch)
+        .then(ok => {
+          if (!ok) throw new Error('Update was rejected by the database');
+          muTargets.forEach(r => { r.is_stale = true; r.updated_at = stamp; });
+          return muTargets.length;
+        })
+        .catch(err => {
+          console.warn('[DB] Could not flag saved MU report as stale:', err.message);
+          return 0;
+        })
+    );
+  }
+  if (!tasks.length) return 0;
+  const counts = await Promise.all(tasks);
+  return counts.reduce((sum, n) => sum + n, 0);
 }
 
 /* ── Sample analysts (Received <-> In Progress toggle claims) ── */
@@ -1905,48 +1972,96 @@ async function generateSubmissionReports(submissionId, lab_id, actorId, actorNam
   const lab = DB.labs.find(l => l.id === lab_id);
   const labCode = lab?.lab_code || 'LAB';
 
+  const existingBySampleId = new Map();
+  for (const r of DB.reports) {
+    if (!existingBySampleId.has(r.sample_id)) existingBySampleId.set(r.sample_id, r);
+  }
+
   const createdReports = [];
+  const newReports = [];
   const reportEventEntries = [];
+  const now = new Date().toISOString();
+  const d = new Date(now);
+  const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  const baseCount = DB.reports ? DB.reports.length : 0;
+
   for (const sample of completedSamples) {
-    const existingReport = DB.reports.find(r => r.sample_id === sample.id);
+    const existingReport = existingBySampleId.get(sample.id);
     if (existingReport) {
       // Already has a report — skip
       createdReports.push(existingReport);
       continue;
     }
 
+    const seq = String(baseCount + newReports.length + 1).padStart(4, '0');
     const report = {
       id: generateId('rpt'),
       sample_id: sample.id,
       lab_id: lab_id,
       engineer_id: actorId || 'system',
-      report_number: generateReportNumber(labCode),
+      report_number: `RPT-${(labCode || 'LAB').toUpperCase()}-${ymd}-${seq}`,
       report_notes: `Report auto-generated for completed sample`,
       report_file_name: 'system-generated',
       report_file_data: '',
-      uploaded_at: new Date().toISOString(),
-      created_at: new Date().toISOString(),
+      uploaded_at: now,
+      created_at: now,
     };
 
-    const ok = await supabaseUpsert('reports', report);
-    if (!ok) {
-      console.warn(`[DB] Failed to create report for sample ${sample.id}`);
-      continue;
-    }
-    DB.reports.push(report);
-
-    // Queue the audit row and flush it in ONE insert after the loop — 1
-    // request instead of N. A failed upsert `continue`s above, so its event
-    // is never queued, exactly matching the old per-iteration behaviour.
+    newReports.push(report);
+    createdReports.push(report);
     reportEventEntries.push({
       sample_id: sample.id,
       type: 'report_generated',
       note: `Report ${report.report_number} generated by ${actorName || 'System'}`,
     });
-    createdReports.push(report);
   }
 
-  await logEventBatch(reportEventEntries);
+  if (newReports.length) {
+    try {
+      // Fast path: ONE bulk upsert instead of N sequential requests.
+      const ok = await supabaseUpsert('reports', newReports);
+      if (!ok) throw new Error('Bulk report insert was rejected by the database');
+      DB.reports.push(...newReports);
+      await logEventBatch(reportEventEntries);
+    } catch (err) {
+      console.warn('[DB] Bulk report insert failed, retrying per sample:', err.message);
+      const fallbackReports = [];
+      const fallbackEvents = [];
+      for (const sample of completedSamples) {
+        const existingReport = DB.reports.find(r => r.sample_id === sample.id);
+        if (existingReport) {
+          fallbackReports.push(existingReport);
+          continue;
+        }
+        const report = {
+          id: generateId('rpt'),
+          sample_id: sample.id,
+          lab_id: lab_id,
+          engineer_id: actorId || 'system',
+          report_number: generateReportNumber(labCode),
+          report_notes: `Report auto-generated for completed sample`,
+          report_file_name: 'system-generated',
+          report_file_data: '',
+          uploaded_at: new Date().toISOString(),
+          created_at: new Date().toISOString(),
+        };
+        const ok = await supabaseUpsert('reports', report);
+        if (!ok) {
+          console.warn(`[DB] Failed to create report for sample ${sample.id}`);
+          continue;
+        }
+        DB.reports.push(report);
+        fallbackEvents.push({
+          sample_id: sample.id,
+          type: 'report_generated',
+          note: `Report ${report.report_number} generated by ${actorName || 'System'}`,
+        });
+        fallbackReports.push(report);
+      }
+      await logEventBatch(fallbackEvents);
+      return fallbackReports;
+    }
+  }
 
   return createdReports;
 }

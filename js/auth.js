@@ -233,11 +233,9 @@ async function initLoginPage() {
     if (health.connected) {
       console.log('[AUTH] Connection OK. Latency:', health.message);
       if (statusContainer) statusContainer.innerHTML = '✅ Connected to database';
-      
-      // Load initial DB data (skip duplicate connection check)
-      await initDB({ skipConnectionCheck: true });
-      
-      // Show the login form
+
+      // Show the login form immediately — supabaseLogin() queries the users
+      // table directly, so pre-loading all 13 tables here is unnecessary.
       if (loginForm) loginForm.style.display = '';
       if (submitBtn) submitBtn.disabled = false;
       if (statusContainer) statusContainer.style.display = 'none';

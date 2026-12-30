@@ -137,8 +137,40 @@ async function supabaseDelete(table, id) {
 // Used by the bulk sample toggles where a per-sample round-trip would
 // otherwise serialize hundreds of network requests.
 
+const SUPABASE_IN_CHUNK_SIZE = 150;
+
+function _chunkArray(list, size = SUPABASE_IN_CHUNK_SIZE) {
+  const chunks = [];
+  for (let i = 0; i < list.length; i += size) {
+    chunks.push(list.slice(i, i + size));
+  }
+  return chunks;
+}
+
 /**
- * Update many rows of `table` in a single request.
+ * Fetch rows from `table` where `column` starts with `prefix` (SQL LIKE 'prefix%').
+ * Useful for targeted config lookups (e.g. notice_* keys in system_state).
+ */
+async function supabaseFetchByPrefix(table, column, prefix) {
+  if (!supabaseClient) return null;
+  try {
+    const orderCol = TABLE_ORDER_COLUMNS[table] || column || 'id';
+    const { data, error } = await supabaseClient
+      .from(table)
+      .select('*')
+      .like(column, `${prefix}%`)
+      .order(orderCol, { ascending: true });
+    if (error) throw error;
+    return data || [];
+  } catch (err) {
+    console.error(`[SUPABASE] Error fetching ${table} by prefix:`, err);
+    throw err;
+  }
+}
+
+/**
+ * Update many rows of `table` in a single request (chunked in parallel when
+ * `ids` exceeds SUPABASE_IN_CHUNK_SIZE to avoid PostgREST URL length limits).
  * @param {string} table
  * @param {string[]} ids - primary-key values to match (ignored when empty)
  * @param {object} patch - the same patch every row receives
@@ -150,11 +182,14 @@ async function supabaseUpdateMany(table, ids, patch, column = 'id') {
   const list = (ids || []).filter(Boolean);
   if (!list.length) return true; // nothing to do — not an error
   try {
-    const { error } = await supabaseClient
-      .from(table)
-      .update(patch)
-      .in(column, list);
-    if (error) throw error;
+    const chunks = _chunkArray(list);
+    await Promise.all(chunks.map(async (chunk) => {
+      const { error } = await supabaseClient
+        .from(table)
+        .update(patch)
+        .in(column, chunk);
+      if (error) throw error;
+    }));
     return true;
   } catch (err) {
     console.error(`[SUPABASE] Error batch-updating ${table}:`, err);
@@ -163,7 +198,8 @@ async function supabaseUpdateMany(table, ids, patch, column = 'id') {
 }
 
 /**
- * Delete many rows of `table` in a single request.
+ * Delete many rows of `table` in a single request (chunked in parallel when
+ * `ids` exceeds SUPABASE_IN_CHUNK_SIZE to avoid PostgREST URL length limits).
  * @param {string} table
  * @param {string[]} ids - values to match (ignored when empty)
  * @param {string} [column='id'] - the column to match `ids` against
@@ -174,11 +210,14 @@ async function supabaseDeleteMany(table, ids, column = 'id') {
   const list = (ids || []).filter(Boolean);
   if (!list.length) return true; // nothing to do — not an error
   try {
-    const { error } = await supabaseClient
-      .from(table)
-      .delete()
-      .in(column, list);
-    if (error) throw error;
+    const chunks = _chunkArray(list);
+    await Promise.all(chunks.map(async (chunk) => {
+      const { error } = await supabaseClient
+        .from(table)
+        .delete()
+        .in(column, chunk);
+      if (error) throw error;
+    }));
     return true;
   } catch (err) {
     console.error(`[SUPABASE] Error batch-deleting from ${table}:`, err);

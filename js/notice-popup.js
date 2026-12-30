@@ -70,7 +70,9 @@ function noticeDebugMode() {
 async function refreshNoticeSettings() {
   if (typeof supabaseFetch !== 'function' || typeof DB === 'undefined') return;
   try {
-    const rows = await supabaseFetch('system_state');
+    const rows = typeof supabaseFetchByPrefix === 'function'
+      ? await supabaseFetchByPrefix('system_state', 'key', 'notice_')
+      : await supabaseFetch('system_state');
     if (!Array.isArray(rows)) return;
     const stateMap = {};
     rows.forEach(r => { stateMap[r.key] = r.value; });

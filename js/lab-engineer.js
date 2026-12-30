@@ -121,7 +121,7 @@ async function initLabEngineer() {
     renderSidebarUser();
     wireLabEngineerLabName();
     wireLogout();
-    switchEngTab('eng-tab-assigned');
+    switchEngTab('eng-tab-assigned', { skipRefresh: true });
     wireEngEvents();
     if (window.GARLLoader) {
       GARLLoader.reveal('eng-tab-assigned');
@@ -140,7 +140,8 @@ function wireLabEngineerLabName() {
 }
 
 // ── Tab switching ─────────────────────────────────────────────
-async function switchEngTab(tabId) {
+async function switchEngTab(tabId, opts = {}) {
+  const skipRefresh = !!(opts && opts.skipRefresh);
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
   const btn   = document.querySelector(`[data-tab="${tabId}"]`);
@@ -153,7 +154,8 @@ async function switchEngTab(tabId) {
   // Analyst claims are refreshed alongside the samples so the "who toggled
   // it" name shown next to the Received/In Progress toggle is always current
   // for every logged-in user — not only after a full page reload.
-  if (tabId === 'eng-tab-assigned' || tabId === 'eng-tab-returned' || tabId === 'eng-tab-completed') {
+  // Skipped right after initDB() when the data was just fetched.
+  if (!skipRefresh && (tabId === 'eng-tab-assigned' || tabId === 'eng-tab-returned' || tabId === 'eng-tab-completed')) {
     try {
       await Promise.all([refreshTable('samples'), refreshSampleAnalysts(), refreshSampleInstrumentUsage()]);
     } catch (err) {
@@ -163,7 +165,7 @@ async function switchEngTab(tabId) {
   // The progress report also needs fresh analyst claims (who toggled what),
   // instrument completion records, and the latest user rows, so analysts
   // deactivated in the admin panel disappear from the report immediately.
-  if (tabId === 'eng-tab-progress') {
+  if (!skipRefresh && tabId === 'eng-tab-progress') {
     const results = await Promise.allSettled([
       refreshTable('samples'),
       refreshSampleAnalysts(),
@@ -538,17 +540,22 @@ function renderReturnedSubmissions() {
 }
 
 // ── Side Panel (Submission-level detail with checkboxes) ──
-async function openSubmissionPanel(submissionId) {
+async function openSubmissionPanel(submissionId, opts = {}) {
+  const shouldRefresh = !(opts && opts.refresh === false);
   activeSubmissionId = submissionId;
 
   // Pull the latest analyst claims, instrument usage, and saved reports first so
   // the toggle/completion attribution names and report status are always fresh.
-  await Promise.all([
-    refreshSampleAnalysts(),
-    refreshSampleInstrumentUsage(),
-    refreshSavedReports(),
-  ]);
-  if (activeSubmissionId !== submissionId) return; // a newer panel was opened meanwhile
+  // Callers that just updated DB.* in place pass { refresh: false } to avoid
+  // re-downloading three entire tables after a single action.
+  if (shouldRefresh) {
+    await Promise.all([
+      refreshSampleAnalysts(),
+      refreshSampleInstrumentUsage(),
+      refreshSavedReports(),
+    ]);
+    if (activeSubmissionId !== submissionId) return; // a newer panel was opened meanwhile
+  }
 
   const submissions = getSubmissionsForLab(engSession.lab_id);
   const sub = submissions.find(s => s.submissionId === submissionId);
@@ -905,7 +912,7 @@ async function toggleSampleComplete(sampleId, checked) {
       if (!hasSavedReport) {
         const proceed = await confirmCompleteWithoutReport(sub, 1, target);
         if (!proceed) {
-          if (activeSubmissionId) openSubmissionPanel(activeSubmissionId);
+          if (activeSubmissionId) openSubmissionPanel(activeSubmissionId, { refresh: false });
           return;
         }
       }
@@ -921,10 +928,10 @@ async function toggleSampleComplete(sampleId, checked) {
       const perm = canUserReopenSample(sampleId, engSession);
       if (!perm.allowed) {
         showToast('This sample was completed with a saved report by ' + perm.ownerName + ' — only they can reopen it.', 'warning');
-        if (activeSubmissionId) openSubmissionPanel(activeSubmissionId);
+        if (activeSubmissionId) openSubmissionPanel(activeSubmissionId, { refresh: false });
         return;
       }
-      if (activeSubmissionId) openSubmissionPanel(activeSubmissionId);
+      if (activeSubmissionId) openSubmissionPanel(activeSubmissionId, { refresh: false });
       openReopenModal(sampleId);
       return;
     } else {
@@ -933,7 +940,7 @@ async function toggleSampleComplete(sampleId, checked) {
     showToast(checked ? 'Sample marked as complete.' : 'Sample reopened.', 'success');
     renderLabStats();
     renderAssignedSamples();
-    if (activeSubmissionId) openSubmissionPanel(activeSubmissionId);
+    if (activeSubmissionId) openSubmissionPanel(activeSubmissionId, { refresh: false });
   } catch (err) {
     showToast('Error updating sample: ' + err.message, 'error');
     if (activeSubmissionId) openSubmissionPanel(activeSubmissionId);
@@ -1003,7 +1010,7 @@ async function handleMarkAllComplete() {
 
   renderLabStats();
   renderAssignedSamples();
-  if (activeSubmissionId) openSubmissionPanel(activeSubmissionId);
+  if (activeSubmissionId) openSubmissionPanel(activeSubmissionId, { refresh: false });
 }
 
 /* ============================================================
@@ -1130,7 +1137,7 @@ async function handleReopenSubmit() {
     activeReopenSampleId = null;
     renderLabStats();
     renderAssignedSamples();
-    if (activeSubmissionId) openSubmissionPanel(activeSubmissionId);
+    if (activeSubmissionId) openSubmissionPanel(activeSubmissionId, { refresh: false });
   } catch (err) {
     showToast('Error reopening sample: ' + err.message, 'error');
   } finally {
@@ -1274,7 +1281,7 @@ async function handleReturnSubmit() {
     renderLabStats();
     renderAssignedSamples();
     renderReturnedSubmissions();
-    if (activeSubmissionId) openSubmissionPanel(activeSubmissionId);
+    if (activeSubmissionId) openSubmissionPanel(activeSubmissionId, { refresh: false });
   } catch (err) {
     showToast('Error returning sample(s): ' + err.message, 'error');
   } finally {
@@ -2501,8 +2508,43 @@ function openReportForm(submissionId, reportType) {
   loadSavedReportIntoForm(activeFullSubmissionId, reportType);
 }
 
+let _lastSavedReportKey = '';
+let _lastSavedReportSnapshot = '';
+
+function _getCurrentReportSnapshot() {
+  const unitSelect = document.getElementById('report-unit-select');
+  const methodInput = document.querySelector('#report-body .report-method-input');
+  const tempInput = document.querySelector('#report-body .report-temp-input');
+  const allInputs = document.querySelectorAll('#report-body .report-result-input');
+  const values = [];
+  allInputs.forEach(function(input) {
+    if (input.closest('#report-print-source')) return;
+    values.push([
+      input.getAttribute('data-sample-id') || '',
+      input.getAttribute('data-element') || 'result',
+      input.value || '',
+    ]);
+  });
+  return JSON.stringify({
+    unit: unitSelect ? unitSelect.value : 'ppm',
+    method: methodInput ? methodInput.value : '',
+    temp: tempInput ? tempInput.value : '',
+    values,
+  });
+}
+
+function _isCurrentReportDirty() {
+  if (!activeFullSubmissionId || !activeReportType) return true;
+  if (!getSavedReport(activeFullSubmissionId, activeReportType)) return true;
+  const key = activeFullSubmissionId + '|' + activeReportType;
+  if (_lastSavedReportKey !== key) return true;
+  return _getCurrentReportSnapshot() !== _lastSavedReportSnapshot;
+}
+
 // ── Load saved report data into the currently open report form ──
 function loadSavedReportIntoForm(fullSubmissionId, reportType) {
+  _lastSavedReportKey = '';
+  _lastSavedReportSnapshot = '';
   if (!fullSubmissionId || !reportType) return;
   const saved = getSavedReport(fullSubmissionId, reportType);
   if (!saved) return;
@@ -2558,6 +2600,8 @@ function loadSavedReportIntoForm(fullSubmissionId, reportType) {
   }
 
   showToast('Loaded saved report data for ' + (reportType === 'pnac' ? 'PNAC' : 'QSCert') + ' report.', 'info');
+  _lastSavedReportKey = fullSubmissionId + '|' + reportType;
+  _lastSavedReportSnapshot = _getCurrentReportSnapshot();
 }
 
 // ── Save report data to Supabase ──────────────────────────────
@@ -2658,6 +2702,8 @@ async function saveReportDataToSupabase() {
 
   try {
     await saveReportData(reportData);
+    _lastSavedReportKey = activeFullSubmissionId + '|' + activeReportType;
+    _lastSavedReportSnapshot = _getCurrentReportSnapshot();
     showToast('Report data saved successfully!', 'success');
 
     // Refresh the submission panel to show tick marks
@@ -2716,13 +2762,14 @@ async function printReport() {
   const reportContainer = source.firstElementChild;
   if (!reportContainer) { showToast('No report content found.', 'warning'); return; }
 
-  // Also save the report data to the database so the report is stored
-  // online when the PDF is printed/saved. Printing is not blocked if
-  // the save fails — saveReportDataToSupabase shows its own toast.
-  try {
-    await saveReportDataToSupabase();
-  } catch (err) {
-    console.warn('[LAB] Could not save report to DB before printing:', err.message);
+  // Save report data to the database when unsaved or modified since the last
+  // save/load. Skipping redundant saves makes repeated prints faster.
+  if (_isCurrentReportDirty()) {
+    try {
+      await saveReportDataToSupabase();
+    } catch (err) {
+      console.warn('[LAB] Could not save report to DB before printing:', err.message);
+    }
   }
 
   const clone = reportContainer.cloneNode(true);
@@ -3755,13 +3802,18 @@ async function saveMUReportDataToSupabase() {
   }
 
   try {
-    await saveMUReportData(muData);
-    try {
-      await saveMUSampleMasses(muMassRecords);
-      showToast('MU sheet data saved successfully!', 'success');
-    } catch (massErr) {
-      console.warn('[MU] mu_sample_masses not saved — run sql/create_mu_sample_masses.sql first:', massErr.message);
+    const [muResult, massResult] = await Promise.allSettled([
+      saveMUReportData(muData),
+      saveMUSampleMasses(muMassRecords),
+    ]);
+    if (muResult.status === 'rejected') {
+      throw muResult.reason;
+    }
+    if (massResult.status === 'rejected') {
+      console.warn('[MU] mu_sample_masses not saved — run sql/create_mu_sample_masses.sql first:', massResult.reason && massResult.reason.message);
       showToast('MU sheet saved, but sample masses were not — run sql/create_mu_sample_masses.sql first.', 'warning');
+    } else {
+      showToast('MU sheet data saved successfully!', 'success');
     }
   } catch (err) {
     showToast('Error saving MU sheet: ' + err.message, 'error');
@@ -3967,7 +4019,7 @@ async function toggleSampleProgress(sampleId, toProgress) {
     }
     renderLabStats();
     renderAssignedSamples();
-    if (activeSubmissionId) openSubmissionPanel(activeSubmissionId);
+    if (activeSubmissionId) openSubmissionPanel(activeSubmissionId, { refresh: false });
   } catch (err) {
     showToast('Error updating status: ' + err.message, 'error');
     // Re-render so a rejected toggle snaps back to the true state.
@@ -4056,7 +4108,7 @@ async function toggleAllSamplesProgress(submissionId) {
 
   renderLabStats();
   renderAssignedSamples();
-  if (activeSubmissionId === submissionId) openSubmissionPanel(submissionId);
+  if (activeSubmissionId === submissionId) openSubmissionPanel(submissionId, { refresh: false });
 }
 
 

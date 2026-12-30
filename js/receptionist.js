@@ -1609,7 +1609,6 @@ async function handleReassignSingleSampleForReanalysis(sampleId) {
         const actor = currentUser();
         const rev = await createReanalysisSample(sample, '', '', actor);
         showToast('Revision sample ' + rev.sampleId + ' created and sent to the lab queue.', 'success');
-        await refreshTable('samples');
         renderMySubmissions();
         renderReviewQueue();
         renderSamplesTable();
@@ -1644,13 +1643,8 @@ async function handleReassignAllSamplesForReanalysis(submissionId) {
     async () => {
       try {
         const actor = currentUser();
-        const created = [];
-        for (const sample of completed) {
-          const rev = await createReanalysisSample(sample, '', '', actor);
-          created.push(rev);
-        }
+        const created = await createReanalysisSamplesBatch(completed, '', '', actor);
         showToast(created.length + ' revision sample(s) created and sent to the lab queue.', 'success');
-        await refreshTable('samples');
         renderMySubmissions();
         renderReviewQueue();
         renderSamplesTable();
@@ -1689,7 +1683,6 @@ async function handleReviewResubmit() {
         closePanel('rec-review-overlay');
         await markSavedReportsStale(fullId);
         showToast(items.length + ' sample(s) resubmitted to the lab.', 'success');
-        await refreshTable('samples');
         refreshReviewCounts();
         renderMySubmissions();
         renderReviewQueue();
@@ -1756,7 +1749,6 @@ async function handleReviewArchive() {
         activeReviewSubmissionId = null;
         closePanel('rec-review-overlay');
         showToast(ids.length + ' sample(s) archived.', 'success');
-        await refreshTable('samples');
         refreshReviewCounts();
         renderMySubmissions();
         renderReviewQueue();
@@ -1786,7 +1778,6 @@ async function handleRestoreArchived(sampleId) {
       try {
         await restoreArchivedSamples([sampleId]);
         showToast('Sample restored to the lab queue.', 'success');
-        await refreshTable('samples');
         refreshReviewCounts();
         renderArchivedSamples();
         renderMySubmissions();

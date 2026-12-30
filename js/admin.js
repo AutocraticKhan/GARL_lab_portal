@@ -629,9 +629,14 @@ async function adminOverrideStatus(sampleId, newStatus) {
     // claims table. Ownership itself can never be reassigned (DB trigger) —
     // peer lab engineers still cannot undo each other's toggles.
     try {
-      await Promise.all([refreshSampleAnalysts(), refreshSampleInstrumentUsage()]);
-      await syncSampleAnalystStatus(sampleId, newStatus);
-      await syncSampleInstrumentUsageStatus(sampleId, newStatus);
+      await Promise.all([
+        refreshOneSampleAnalyst(sampleId),
+        refreshOneSampleInstrumentUsage(sampleId),
+      ]);
+      await Promise.all([
+        syncSampleAnalystStatus(sampleId, newStatus),
+        syncSampleInstrumentUsageStatus(sampleId, newStatus),
+      ]);
     } catch (claimErr) {
       console.warn('[ADMIN] Analyst claim/instrument usage not synced after override:', claimErr.message);
     }
@@ -686,13 +691,13 @@ async function handleSaveNoticeSettings(e) {
     return;
   }
   try {
-    await Promise.all([
-      supabaseUpsert('system_state', { key: 'notice_enabled',     value: data.enabled ? 'true' : 'false' }, 'key'),
-      supabaseUpsert('system_state', { key: 'notice_title',       value: data.title },       'key'),
-      supabaseUpsert('system_state', { key: 'notice_message',     value: data.message },     'key'),
-      supabaseUpsert('system_state', { key: 'notice_btn_primary', value: data.btnPrimary },  'key'),
-      supabaseUpsert('system_state', { key: 'notice_btn_secondary', value: data.btnSecondary }, 'key'),
-    ]);
+    await supabaseUpsert('system_state', [
+      { key: 'notice_enabled',       value: data.enabled ? 'true' : 'false' },
+      { key: 'notice_title',         value: data.title },
+      { key: 'notice_message',       value: data.message },
+      { key: 'notice_btn_primary',   value: data.btnPrimary },
+      { key: 'notice_btn_secondary', value: data.btnSecondary },
+    ], 'key');
     // Update the in-memory copy so preview / next cycles see it instantly.
     DB.systemState.notice = parseNoticeState({
       notice_enabled: data.enabled ? 'true' : 'false',
