@@ -6,9 +6,6 @@
 
 // ── Login via Supabase ──────────────────────────────────────────
 async function login(username, password) {
-  console.log('[AUTH] ===== LOGIN ATTEMPT =====');
-  console.log('[AUTH] Username entered:', JSON.stringify(username));
-
   if (!username || !password) {
     throw new Error('Please enter both username and password.');
   }
@@ -17,7 +14,6 @@ async function login(username, password) {
 
   // Save session to localStorage
   localStorage.setItem('garl_session', JSON.stringify(session));
-  console.log('[AUTH] Session saved:', JSON.stringify(session));
   return session;
 }
 
@@ -50,14 +46,16 @@ async function logout() {
 // ── Get current user from localStorage ───────────────────────
 function currentUser() {
   try {
-    // Fallback: check query parameter first (crucial for file:// protocol)
-    const params = new URLSearchParams(window.location.search);
-    const sessionParam = params.get('session');
-    if (sessionParam) {
-      const parsed = JSON.parse(decodeURIComponent(sessionParam));
-      // Try to save to localStorage as well in case it's supported
-      try { localStorage.setItem('garl_session', JSON.stringify(parsed)); } catch (err) {}
-      return parsed;
+    // Fallback: check query parameter ONLY on file:// protocol (local offline opening)
+    if (window.location.protocol === 'file:') {
+      const params = new URLSearchParams(window.location.search);
+      const sessionParam = params.get('session');
+      if (sessionParam) {
+        const parsed = JSON.parse(decodeURIComponent(sessionParam));
+        // Try to save to localStorage as well in case it's supported
+        try { localStorage.setItem('garl_session', JSON.stringify(parsed)); } catch (err) {}
+        return parsed;
+      }
     }
 
     const raw = localStorage.getItem('garl_session');

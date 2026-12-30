@@ -202,8 +202,10 @@ async function initDB(options = {}) {
   // Load elements
   loadElements();
 
-  const fetchRequired = (table, label) =>
-    supabaseFetch(table).then(res => {
+  const USER_PUBLIC_COLUMNS = 'id,username,role,lab_id,full_name,created_by,active,created_at,auth_uid';
+
+  const fetchRequired = (table, label, columns) =>
+    supabaseFetch(table, columns).then(res => {
       report(label);
       return res;
     });
@@ -239,7 +241,7 @@ async function initDB(options = {}) {
     analysts,
     usages,
   ] = await Promise.all([
-    fetchRequired('users', 'Loaded staff accounts'),
+    fetchRequired('users', 'Loaded staff accounts', USER_PUBLIC_COLUMNS),
     fetchRequired('labs', 'Loaded laboratory directory'),
     fetchRequired('tests', 'Loaded analytical tests'),
     fetchRequired('samples', 'Loaded sample records'),

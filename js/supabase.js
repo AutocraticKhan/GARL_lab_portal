@@ -62,7 +62,7 @@ const TABLE_ORDER_COLUMNS = {
   system_state: 'key',
 };
 
-async function supabaseFetch(table) {
+async function supabaseFetch(table, columns = '*') {
   if (!supabaseClient) return null;
   try {
     const orderCol = TABLE_ORDER_COLUMNS[table] || 'id';
@@ -72,7 +72,7 @@ async function supabaseFetch(table) {
       const to = from + SUPABASE_PAGE_SIZE - 1;
       const { data, error } = await supabaseClient
         .from(table)
-        .select('*')
+        .select(columns)
         .order(orderCol, { ascending: true })
         .range(from, to);
       if (error) throw error;
@@ -225,12 +225,12 @@ async function supabaseDeleteMany(table, ids, column = 'id') {
   }
 }
 
-async function supabaseFindOne(table, column, value) {
+async function supabaseFindOne(table, column, value, columns = '*') {
   if (!supabaseClient) return null;
   try {
     const { data, error } = await supabaseClient
       .from(table)
-      .select('*')
+      .select(columns)
       .eq(column, value)
       .limit(1);
     if (error) throw error;
@@ -407,8 +407,9 @@ async function trySupabaseAuthLogin(username, password, onEnvError) {
     const profileUsername = String(meta.username || email.split('@')[0] || '').toLowerCase().trim();
     let row = null;
     if (profileUsername) {
-      try { row = await supabaseFindOne('users', 'username', profileUsername); }
-      catch (_) { row = null; }
+      try {
+        row = await supabaseFindOne('users', 'username', profileUsername, 'id,username,role,lab_id,full_name,active');
+      } catch (_) { row = null; }
     }
 
     const role = (row && row.role) || meta.role;
@@ -435,6 +436,81 @@ async function trySupabaseAuthLogin(username, password, onEnvError) {
   return null;
 }
 
+// Detect whether a Postgres RPC function has not been installed yet
+// (so JS falls back safely until sql/migration_secure_login.sql is run).
+function _isMissingRpcError(error) {
+  if (!error) return false;
+  const code = String(error.code || '');
+  const msg  = String(error.message || '');
+  return code === 'PGRST202' || code === '42883' ||
+         /could not find the function|function .* does not exist/i.test(msg);
+}
+
+// Server-side bcrypt login via Postgres pgcrypto RPC (0 Supabase Auth MAUs).
+// Returns { user } on success, null if the RPC is not installed yet,
+// or throws an auth error on bad credentials / disabled account.
+async function tryRpcLogin(username, password) {
+  if (!supabaseClient || typeof supabaseClient.rpc !== 'function') return null;
+  const normalized = String(username || '').toLowerCase().trim();
+  const { data, error } = await supabaseClient.rpc('garl_verify_login', {
+    p_username: normalized,
+    p_password: String(password ?? ''),
+  });
+  if (error) {
+    if (_isMissingRpcError(error)) return null;
+    throw error;
+  }
+  if (!data || data.ok !== true || !data.user) {
+    throw new Error((data && data.error) || 'Invalid username or password.');
+  }
+  return data.user;
+}
+
+// Server-side bcrypt password update for non-Auth users.
+// Returns { ok: true } when updated, or { ok: false, missing: true } if SQL not run yet.
+async function supabaseSetUserPasswordHash(userId, newPassword) {
+  if (!supabaseClient || typeof supabaseClient.rpc !== 'function') {
+    return { ok: false, missing: true };
+  }
+  const { data, error } = await supabaseClient.rpc('garl_set_user_password', {
+    p_user_id: userId,
+    p_new_password: String(newPassword ?? ''),
+  });
+  if (error) {
+    if (_isMissingRpcError(error)) return { ok: false, missing: true };
+    throw error;
+  }
+  if (!data || data.ok !== true) {
+    throw new Error((data && data.error) || 'Failed to update password.');
+  }
+  return { ok: true };
+}
+
+// Server-side local user creation with bcrypt hashing (never writes plaintext).
+// Returns { ok: true, user } when created, or { ok: false, missing: true } if SQL not run yet.
+async function supabaseCreateLocalUserHashed(fields) {
+  if (!supabaseClient || typeof supabaseClient.rpc !== 'function') {
+    return { ok: false, missing: true };
+  }
+  const { data, error } = await supabaseClient.rpc('garl_create_local_user', {
+    p_id: fields.id,
+    p_username: fields.username,
+    p_password: String(fields.password ?? ''),
+    p_role: fields.role,
+    p_lab_id: fields.lab_id || '',
+    p_full_name: fields.full_name,
+    p_created_by: fields.created_by || 'system',
+  });
+  if (error) {
+    if (_isMissingRpcError(error)) return { ok: false, missing: true };
+    throw error;
+  }
+  if (!data || data.ok !== true || !data.user) {
+    throw new Error((data && data.error) || 'Failed to create user in database.');
+  }
+  return { ok: true, user: data.user };
+}
+
 async function supabaseLogin(username, password) {
   if (!supabaseClient) {
     throw new Error('Database not connected. Please try again later.');
@@ -450,23 +526,36 @@ async function supabaseLogin(username, password) {
     const authSession = await trySupabaseAuthLogin(username, password, (err) => { authEnvError = err; });
     if (authSession) return authSession;
 
-    // Path 2 — legacy users-table check (current arrangement, unchanged).
-    const user = await supabaseFindOne('users', 'username', username.toLowerCase().trim());
-    if (!user) {
-      if (authEnvError) throw authEnvError; // real misconfiguration beats a generic message
-      throw new Error('Invalid username or password.');
+    // Path 2a — Server-side pgcrypto RPC (bcrypt, 0 Auth MAUs, no password sent to browser).
+    let verifiedUser = null;
+    try {
+      verifiedUser = await tryRpcLogin(username, password);
+    } catch (rpcErr) {
+      if (authEnvError && rpcErr.message === 'Invalid username or password.') throw authEnvError;
+      throw rpcErr;
     }
 
-    // Check if user is active
-    const isActive = user.active === true || user.active === 'true';
-    if (!isActive) {
-      throw new Error('Account is disabled. Contact administrator.');
-    }
+    if (!verifiedUser) {
+      // Path 2b — Fallback before sql/migration_secure_login.sql is executed.
+      const user = await supabaseFindOne('users', 'username', username.toLowerCase().trim());
+      if (!user) {
+        if (authEnvError) throw authEnvError; // real misconfiguration beats a generic message
+        throw new Error('Invalid username or password.');
+      }
 
-    // Verify password (plaintext comparison for now — same as before)
-    if (user.password !== password) {
-      if (authEnvError) throw authEnvError; // real misconfiguration beats a generic message
-      throw new Error('Invalid username or password.');
+      // Check if user is active
+      const isActive = user.active === true || user.active === 'true';
+      if (!isActive) {
+        throw new Error('Account is disabled. Contact administrator.');
+      }
+
+      const storedPw = String(user.password ?? '');
+      // Block local login for Auth-managed/removed markers and bcrypt hashes
+      if (storedPw.startsWith('AUTH#no-login#') || storedPw.startsWith('REMOVED_') || storedPw !== password) {
+        if (authEnvError) throw authEnvError; // real misconfiguration beats a generic message
+        throw new Error('Invalid username or password.');
+      }
+      verifiedUser = user;
     }
 
     // Clear any stale GoTrue session left on this browser by a previously
@@ -479,11 +568,11 @@ async function supabaseLogin(username, password) {
     } catch (_) { /* best-effort */ }
 
     return {
-      id:        user.id,
-      username:  user.username,
-      role:      user.role,
-      lab_id:    user.lab_id || null,
-      full_name: user.full_name,
+      id:        verifiedUser.id,
+      username:  verifiedUser.username,
+      role:      verifiedUser.role,
+      lab_id:    verifiedUser.lab_id || null,
+      full_name: verifiedUser.full_name,
       via:       'legacy', // session-origin signal for the sidebar badge
     };
   } catch (err) {

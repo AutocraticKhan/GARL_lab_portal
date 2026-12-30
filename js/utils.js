@@ -38,15 +38,18 @@
     window.persistLog('error', `Unhandled Rejection: ${e.reason}`);
   });
 
-  // Intercept console functions to persist them automatically
+  // Intercept console functions to persist them automatically (errors/warnings only on web origins to avoid storing sensitive data)
   const _log = console.log;
   const _warn = console.warn;
   const _error = console.error;
+  const _persistInfoLogs = window.location.protocol === 'file:';
 
   console.log = function(...args) {
     _log.apply(console, args);
-    const msg = args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ');
-    window.persistLog('log', msg);
+    if (_persistInfoLogs) {
+      const msg = args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ');
+      window.persistLog('log', msg);
+    }
   };
   console.warn = function(...args) {
     _warn.apply(console, args);
@@ -172,7 +175,12 @@ function showToast(message, type = 'info') {
   const toast = document.createElement('div');
   toast.className = `toast toast-${type}`;
   const icons = { success: '✓', error: '✕', warning: '⚠', info: 'ℹ' };
-  toast.innerHTML = `<span>${icons[type] || 'ℹ'}</span><span>${message}</span>`;
+  const iconSpan = document.createElement('span');
+  iconSpan.textContent = icons[type] || 'ℹ';
+  const msgSpan = document.createElement('span');
+  msgSpan.textContent = String(message ?? '');
+  toast.appendChild(iconSpan);
+  toast.appendChild(msgSpan);
   container.appendChild(toast);
   setTimeout(() => {
     if (toast.parentNode !== container) return;
@@ -356,8 +364,14 @@ function downloadCSV(filename, rows) {
     headers.join(','),
     ...rows.map(row =>
       headers.map(h => {
-        const val = (row[h] ?? '').toString().replace(/"/g, '""');
-        return val.includes(',') || val.includes('"') || val.includes('\n')
+        const raw = row[h] ?? '';
+        let str = raw.toString();
+        // Neutralize CSV formula injection for spreadsheet apps while keeping real numbers numeric
+        if (typeof raw === 'string' && /^[=+\-@\t\r]/.test(str) && !/^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(str)) {
+          str = "'" + str;
+        }
+        const val = str.replace(/"/g, '""');
+        return val.includes(',') || val.includes('"') || val.includes('\n') || val.includes('\r')
           ? `"${val}"` : val;
       }).join(',')
     )
@@ -388,10 +402,11 @@ function initials(name) {
 // ── Escape HTML ───────────────────────────────────────────────
 function escHtml(str) {
   return String(str ?? '')
-    .replace(/&/g, '&')
-    .replace(/</g, '<')
-    .replace(/>/g, '>')
-    .replace(/"/g, '"');
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 // ── Address + Note packing (single existing DB column) ────────
@@ -577,13 +592,14 @@ function bindTemplate(templateId, data, options = {}) {
     const key = el.getAttribute('data-bind');
     const fallback = el.getAttribute('data-fallback') || '—';
     let val = data[key] ?? fallback;
-    if (sanitize && typeof val === 'string' && !el.hasAttribute('data-raw')) {
-      val = escHtml(val);
-    }
-    // For INPUT/textarea, set value; otherwise set textContent
+    // For INPUT/textarea/select and textContent, the DOM already treats values as plain text.
+    // Only HTML-escape when inserting via innerHTML (data-html).
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {
       el.value = val;
     } else if (el.hasAttribute('data-html')) {
+      if (sanitize && typeof val === 'string' && !el.hasAttribute('data-raw')) {
+        val = escHtml(val);
+      }
       el.innerHTML = val;
     } else {
       el.textContent = val;

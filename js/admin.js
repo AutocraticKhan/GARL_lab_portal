@@ -155,8 +155,11 @@ function wireAdminEvents() {
   document.getElementById('sample-status-filter').addEventListener('change', renderAllSamples);
   document.getElementById('sample-lab-filter').addEventListener('change', renderAllSamples);
 
-  // Export buttons
-  document.getElementById('btn-export-users').addEventListener('click', () => downloadCSV('users.csv', DB.users));
+  // Export buttons (never export password hashes or internal auth UIDs)
+  document.getElementById('btn-export-users').addEventListener('click', () => {
+    const safeUsers = (DB.users || []).map(({ password, auth_uid, ...rest }) => rest);
+    downloadCSV('users.csv', safeUsers);
+  });
   document.getElementById('btn-export-samples').addEventListener('click', () => downloadCSV('samples.csv', DB.samples));
 }
 
@@ -247,9 +250,19 @@ async function handleCreateUser(e) {
         await updateUser(id, { username: usernameLower, role, full_name: fullName, lab_id: labId });
         showToast('User updated successfully.', 'success');
       } else {
-        // Legacy account (transition period) - unchanged behaviour.
-        const patch = { username, role, full_name: fullName, lab_id: labId };
-        if (password) patch.password = password;
+        // Local (non-Auth) account: hash password server-side via pgcrypto RPC when available.
+        const usernameLower = username.toLowerCase();
+        const patch = { username: usernameLower, role, full_name: fullName, lab_id: labId };
+        if (password) {
+          let hashed = { ok: false, missing: true };
+          if (typeof supabaseSetUserPasswordHash === 'function') {
+            hashed = await supabaseSetUserPasswordHash(id, password);
+          }
+          if (!hashed.ok && hashed.missing) {
+            // Fallback until sql/migration_secure_login.sql is executed.
+            patch.password = password;
+          }
+        }
         await updateUser(id, patch);
         showToast('User updated successfully.', 'success');
       }
@@ -297,18 +310,37 @@ async function handleCreateUser(e) {
         });
         showToast('User created successfully (Auth-managed).', 'success');
       } else {
-        // Original plain-text behaviour (pre-Auth migration): the profile row
-        // stores the password and the legacy login path verifies it directly.
-        await createUser({
-          username: usernameLower,
-          password,
-          role,
-          full_name: fullName,
-          lab_id: labId,
-          auth_uid: '',
-        });
-        showToast('User created successfully (plain-text login)' +
-          (provisionReason ? ' - Auth provisioning skipped: ' + provisionReason : '') + '.', 'warning');
+        // Local (non-Auth) account: prefer server-side pgcrypto hashing RPC so
+        // plaintext passwords are never stored in the users table.
+        let hashedCreate = { ok: false, missing: true };
+        if (typeof supabaseCreateLocalUserHashed === 'function') {
+          hashedCreate = await supabaseCreateLocalUserHashed({
+            id: generateId('usr'),
+            username: usernameLower,
+            password,
+            role,
+            full_name: fullName,
+            lab_id: labId,
+            created_by: (typeof currentUser === 'function' && currentUser()?.id) || 'system',
+          });
+        }
+        if (hashedCreate.ok && hashedCreate.user) {
+          const normalized = { ...hashedCreate.user, active: hashedCreate.user.active === true || hashedCreate.user.active === 'true' };
+          DB.users.push(normalized);
+          showToast('User created successfully (hashed login).', 'success');
+        } else {
+          // Fallback until sql/migration_secure_login.sql is executed.
+          await createUser({
+            username: usernameLower,
+            password,
+            role,
+            full_name: fullName,
+            lab_id: labId,
+            auth_uid: '',
+          });
+          showToast('User created successfully (plain-text login)' +
+            (provisionReason ? ' - Auth provisioning skipped: ' + provisionReason : '') + '.', 'warning');
+        }
       }
     }
     closeModal('modal-user');
