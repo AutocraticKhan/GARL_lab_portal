@@ -3945,21 +3945,23 @@ function toggleInstrument(instrument) {
   }
 }
 
-document.addEventListener('DOMContentLoaded', initLabEngineer);function buildSampleProgressToggle(sample) {
+document.addEventListener('DOMContentLoaded', initLabEngineer);
+
+function buildSampleProgressToggle(sample) {
   const isProgress = sample.status === 'in_progress';
-  const canToggle = sample.status === 'received' || sample.status === 'in_progress';
+  const canToggle = sample.status === 'received' || sample.status === 'assigned' || sample.status === 'in_progress';
   if (!canToggle) return '';
   const analyst = getSampleAnalyst(sample.id);
   const myId = engSession ? engSession.id : null;
   const isMyClaim = !!analyst && analyst.analyst_id === myId;
 
   // Visible "who toggled it" chip — rendered BESIDE the toggle (right next
-  // to the Received / In Progress badge) so every user, including people who
-  // did not toggle the sample, can see who claimed it at a glance.
-  // The chip is ONLY shown for actively in_progress samples; released
-  // samples show no name so any analyst can claim them freely.
+  // to the Received / Assigned / In Progress badge) so every user, including
+  // people who did not toggle the sample, can see who claimed it at a glance.
+  // The chip is ONLY shown for actively in_progress samples; released or
+  // assigned samples show no name so any analyst can claim them freely.
   let nameChip = '';
-  if (analyst && analyst.status === 'in_progress') {
+  if (isProgress && analyst && analyst.status === 'in_progress') {
     const actionPhrase = analyst.status === 'received' ? 'returned to Received' : 'toggled In Progress';
     const toggledTxt = analyst.toggled_at
       ? ' · ' + actionPhrase + ' on ' + formatDateTime(analyst.toggled_at)
@@ -3971,10 +3973,11 @@ document.addEventListener('DOMContentLoaded', initLabEngineer);function buildSam
       '🔬 ' + escHtml(analyst.analyst_name) + (isMyClaim ? ' (you)' : '') + '</span>';
   }
 
-  // Lock only when an analyst row belongs to a DIFFERENT user AND is
-  // actively in_progress. A received row = previously released, so the
-  // sample is free for ANY analyst to claim.
-  const isLocked = !!analyst && analyst.analyst_id !== myId && analyst.status === 'in_progress';
+  // Lock only when the sample itself is actively in_progress and its analyst
+  // row belongs to a DIFFERENT user with status in_progress. A received or
+  // assigned sample (including reopened/resubmitted/restored ones with a
+  // stale claim row) is free for ANY analyst to claim.
+  const isLocked = isProgress && !!analyst && analyst.analyst_id !== myId && analyst.status === 'in_progress';
 
   if (isLocked) {
     const lockedTip = 'Toggled by ' + analyst.analyst_name +
@@ -3992,8 +3995,8 @@ document.addEventListener('DOMContentLoaded', initLabEngineer);function buildSam
         ? 'In Progress — claimed by you (' + analyst.analyst_name + '). Toggle to return to Received.'
         : analyst.status === 'received'
           ? 'Released back to Received by ' + analyst.analyst_name + '. Toggle to claim it again — any analyst can claim it.'
-          : 'Claimed by ' + analyst.analyst_name + '. Toggle to claim it again.')
-    : 'Toggle Received <-> In Progress — records you (' +
+          : 'Previously claimed by ' + analyst.analyst_name + '. Toggle to mark In Progress — any analyst can claim it.')
+    : 'Toggle ' + (sample.status === 'assigned' ? 'Assigned' : 'Received') + ' <-> In Progress — records you (' +
       (engSession ? engSession.full_name : '') + ') as the analyst for this sample';
   return '<label class="toggle" title="' + escAttr(title) + '" style="margin-left:8px;">' +
     '<input type="checkbox" ' + (isProgress ? 'checked' : '') +
@@ -4032,26 +4035,26 @@ async function toggleSampleProgress(sampleId, toProgress) {
 async function toggleAllSamplesProgress(submissionId) {
   const sub = getSubmissionsForLab(engSession.lab_id).find(s => s.submissionId === submissionId);
   if (!sub) return;
-  const received = sub.samples.filter(s => s.status === 'received');
+  const pending = sub.samples.filter(s => s.status === 'received' || s.status === 'assigned');
   const inProgress = sub.samples.filter(s => s.status === 'in_progress');
-  const toProgress = received.length > 0;
-  const targets = toProgress ? received : inProgress;
+  const toProgress = pending.length > 0;
+  const targets = toProgress ? pending : inProgress;
   if (!targets.length) return; // nothing in either state to toggle
 
   // Permission pass — only samples nobody has claimed yet, or that the
   // current user claimed themselves, or that were released back to
-  // Received (any analyst can claim a released sample). Refresh ONCE for
-  // the whole batch so claims made by other users since page load are
-  // respected.
+  // Received / reset to Assigned (any analyst can claim a released or
+  // assigned sample). Refresh ONCE for the whole batch so claims made by
+  // other users since page load are respected.
   await refreshSampleAnalysts();
   const eligible = targets.filter(s => {
     const a = getSampleAnalyst(s.id);
-    return !a || a.analyst_id === engSession.id || a.status === 'received';
+    return !a || a.analyst_id === engSession.id || a.status === 'received' || s.status === 'assigned' || s.status === 'received';
   });
   const blocked = targets.length - eligible.length;
   if (!eligible.length) {
     showToast(toProgress
-      ? 'Every Received sample in this submission has already been claimed by another analyst.'
+      ? 'Every waiting (Received/Assigned) sample in this submission has already been claimed by another analyst.'
       : 'The In Progress samples in this submission were toggled by another analyst — you cannot reverse them.',
       'warning');
     return;

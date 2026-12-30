@@ -638,6 +638,13 @@ async function reopenSampleForReanalysis(sampleId, reason = '', note = '') {
     console.warn('[DB] sample_instrument_usage reopen sync skipped:', insErr.message);
   }
 
+  try {
+    await refreshOneSampleAnalyst(sampleId);
+    await syncSampleAnalystStatus(sampleId, 'assigned');
+  } catch (claimErr) {
+    console.warn('[DB] sample_analysts reopen sync skipped:', claimErr.message);
+  }
+
   const windowTxt = windowInfo.withinWindow
     ? 'within the ' + REOPEN_FREE_WINDOW_DAYS + '-day correction window'
     : 'after the ' + REOPEN_FREE_WINDOW_DAYS + '-day correction window';
@@ -1001,6 +1008,11 @@ async function resubmitSamples(items, note) {
   }));
 
   const result = await bulkUpdateSamples(patches);
+  const resubmitFailed = new Set((result.errors || []).map(e => String(e).split(':')[0]));
+  await syncSampleAnalystsBatch(
+    validated.map(({ sample }) => sample).filter(s => !resubmitFailed.has(s.sampleId) && !resubmitFailed.has(s.id)).map(s => s.id),
+    'assigned'
+  );
   const resubmitNote = note || 'Edited and resubmitted to lab by reception';
   await logEventBatch(validated.map(({ sample }) => ({
     sample_id: sample.id,
@@ -1092,6 +1104,11 @@ async function restoreArchivedSamples(sampleIds, note) {
   }));
 
   const result = await bulkUpdateSamples(patches);
+  const restoreFailed = new Set((result.errors || []).map(e => String(e).split(':')[0]));
+  await syncSampleAnalystsBatch(
+    targets.filter(s => !restoreFailed.has(s.sampleId) && !restoreFailed.has(s.id)).map(s => s.id),
+    'assigned'
+  );
   const restoreNote = note || 'Restored from archive and sent back to lab';
   await logEventBatch(targets.map(s => ({
     sample_id: s.id,
@@ -1219,10 +1236,29 @@ async function claimSampleAnalyst(sample, user, fresh = true) {
   const existing = getSampleAnalyst(sample.id);
   if (existing && existing.analyst_id !== user.id) {
     if (existing.status === 'in_progress') {
-      throw new Error('This sample is already being analysed by ' + existing.analyst_name + '.');
+      // Guard against stale claims left behind when a sample was reopened,
+      // resubmitted, or restored back to 'assigned'/'received'. Verify live
+      // sample status so first-claim-wins still holds under a concurrent race.
+      let liveStatus = sample.status;
+      if (supabaseClient && typeof supabaseFindOne === 'function') {
+        try {
+          const liveSample = await supabaseFindOne('samples', 'id', sample.id);
+          if (liveSample && liveSample.status) {
+            liveStatus = liveSample.status;
+            const cached = DB.samples.find(s => s.id === sample.id);
+            if (cached) cached.status = liveSample.status;
+          }
+        } catch (err) {
+          console.warn('[DB] live sample status check failed during claim:', err.message);
+          liveStatus = 'in_progress'; // fail closed to protect first-claim-wins
+        }
+      }
+      if (liveStatus !== 'assigned' && liveStatus !== 'received') {
+        throw new Error('This sample is already being analysed by ' + existing.analyst_name + '.');
+      }
     }
-    // Released (received) row belongs to another user: clean up their old
-    // claim, then insert a fresh claim row for this user.
+    // Released (received) or verified-stale row belongs to another user:
+    // clean up their old claim, then insert a fresh claim row for this user.
     const ok = await supabaseDelete('sample_analysts', existing.id);
     if (!ok) throw new Error('Failed to delete the old claim row from database');
     // Clean the in-memory cache so a fresh claim is the only row for this
@@ -1423,6 +1459,33 @@ async function syncSampleAnalystStatus(sampleId, sampleStatus) {
   const i = DB.sampleAnalysts.indexOf(existing);
   if (i !== -1) DB.sampleAnalysts[i] = updated;
   return updated;
+}
+
+/**
+ * Tolerant batch version of syncSampleAnalystStatus() used when reopening,
+ * resubmitting, or restoring samples back to 'assigned'. Only flips status
+ * (never analyst_id/analyst_name) so the DB no-reassign trigger is respected.
+ * @param {string[]} sampleIds
+ * @param {string} sampleStatus
+ */
+async function syncSampleAnalystsBatch(sampleIds, sampleStatus) {
+  const ids = [...new Set((sampleIds || []).filter(Boolean))];
+  if (!ids.length) return 0;
+  try {
+    await refreshSampleAnalysts();
+    const idSet = new Set(ids);
+    const wanted = sampleStatus === 'in_progress' ? 'in_progress' : 'received';
+    const targets = (DB.sampleAnalysts || []).filter(a => idSet.has(a.sample_id) && a.status !== wanted);
+    if (!targets.length) return 0;
+    const patch = { status: wanted, updated_at: new Date().toISOString() };
+    const ok = await supabaseUpdateMany('sample_analysts', targets.map(t => t.id), patch);
+    if (!ok) throw new Error('Failed to update analyst records in database');
+    targets.forEach(t => Object.assign(t, patch));
+    return targets.length;
+  } catch (err) {
+    console.warn('[DB] sample_analysts batch sync skipped:', err.message);
+    return 0;
+  }
 }
 
 /* ── Sample instrument usage (Complete / machine analysis tracking) ── */
