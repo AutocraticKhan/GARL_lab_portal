@@ -393,6 +393,87 @@ async function supabaseFetchCompletedSubmissionsPage({ labId, search = '', page 
   };
 }
 
+// ── Receptionist Dashboard RPC helpers ─────────────────────────
+
+/** Return count of samples awaiting reception review (or null if RPC missing). */
+async function supabaseFetchRecReturnedCount() {
+  if (!supabaseClient || typeof supabaseClient.rpc !== 'function') return null;
+  const { data, error } = await supabaseClient.rpc('garl_get_rec_returned_count');
+  if (error) {
+    if (_isMissingRpcError(error)) return null;
+    throw error;
+  }
+  return Number(data) || 0;
+}
+
+/**
+ * Fetch one paginated & searched page of My Submissions for a receptionist.
+ * Returns null if garl_get_my_submissions_page RPC is not installed yet.
+ */
+async function supabaseFetchMySubmissionsPage({ collectedBy, filter = 'all', search = '', page = 1, pageSize = 10 } = {}) {
+  if (!supabaseClient || typeof supabaseClient.rpc !== 'function' || !collectedBy) return null;
+  const { data, error } = await supabaseClient.rpc('garl_get_my_submissions_page', {
+    p_collected_by: collectedBy,
+    p_filter: filter === 'review' ? 'review' : 'all',
+    p_search: String(search || '').trim(),
+    p_page: Math.max(1, parseInt(page, 10) || 1),
+    p_page_size: Math.min(100, Math.max(1, parseInt(pageSize, 10) || 10)),
+  });
+  if (error) {
+    if (_isMissingRpcError(error)) return null;
+    throw error;
+  }
+  return {
+    rows: Array.isArray(data?.rows) ? data.rows : [],
+    total_count: Number(data?.total_count) || 0,
+    page: Number(data?.page) || Math.max(1, parseInt(page, 10) || 1),
+    page_size: Number(data?.page_size) || Math.min(100, Math.max(1, parseInt(pageSize, 10) || 10)),
+  };
+}
+
+/**
+ * Server-side Sample Lookup search (returns max `limit` matching samples
+ * enriched with report_number). Returns null if RPC is not installed yet.
+ */
+async function supabaseSearchSamplesLookup(query, limit = 10) {
+  if (!supabaseClient || typeof supabaseClient.rpc !== 'function') return null;
+  const clean = String(query || '').trim();
+  if (!clean) return [];
+  const { data, error } = await supabaseClient.rpc('garl_search_samples_lookup', {
+    p_query: clean,
+    p_limit: Math.min(50, Math.max(1, parseInt(limit, 10) || 10)),
+  });
+  if (error) {
+    if (_isMissingRpcError(error)) return null;
+    throw error;
+  }
+  return Array.isArray(data) ? data : [];
+}
+
+/**
+ * Fetch one paginated page of All Samples for the receptionist dashboard.
+ * Returns null if garl_get_rec_samples_page RPC is not installed yet.
+ */
+async function supabaseFetchRecSamplesPage({ status = '', page = 1, pageSize = 10 } = {}) {
+  if (!supabaseClient || typeof supabaseClient.rpc !== 'function') return null;
+  const { data, error } = await supabaseClient.rpc('garl_get_rec_samples_page', {
+    p_status: String(status || '').trim(),
+    p_page: Math.max(1, parseInt(page, 10) || 1),
+    p_page_size: Math.min(100, Math.max(1, parseInt(pageSize, 10) || 10)),
+  });
+  if (error) {
+    if (_isMissingRpcError(error)) return null;
+    throw error;
+  }
+  return {
+    rows: Array.isArray(data?.rows) ? data.rows : [],
+    total_count: Number(data?.total_count) || 0,
+    all_total: Number(data?.all_total) || 0,
+    page: Number(data?.page) || Math.max(1, parseInt(page, 10) || 1),
+    page_size: Number(data?.page_size) || Math.min(100, Math.max(1, parseInt(pageSize, 10) || 10)),
+  };
+}
+
 // ── Connection health check ───────────────────────────────────
 // Login-independent probe: hits an endpoint that only requires the
 // publishable API key — no table rows, no RLS, no user session.

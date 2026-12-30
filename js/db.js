@@ -23,6 +23,8 @@ const DB = {
   labEngineerMode: false,
   labEngineerLabId: null,
   labEngineerHistoryLoaded: false,
+  receptionistMode: false,
+  recReturnedCount: null,
 };
 
 // ── Test Types (analytical categories) ──────────────────────────
@@ -203,9 +205,12 @@ async function initDB(options = {}) {
   const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
   const runConnectionCheck = opts.skipConnectionCheck === false;
   const isLabEngMode = opts.mode === 'lab_engineer' && !!opts.labId;
+  const isRecMode = opts.mode === 'receptionist';
   const TOTAL_STEPS = isLabEngMode
     ? (runConnectionCheck ? 7 : 6)
-    : (runConnectionCheck ? 14 : 13);
+    : isRecMode
+      ? (runConnectionCheck ? 6 : 5)
+      : (runConnectionCheck ? 14 : 13);
   let completedSteps = 0;
 
   const report = (label) => {
@@ -309,11 +314,53 @@ async function initDB(options = {}) {
     DB.labStats = null;
     DB.labEngineerMode = false;
     DB.labEngineerHistoryLoaded = true;
+  } else if (isRecMode && typeof supabaseFetchRecReturnedCount === 'function') {
+    // ── Lightweight startup for Receptionist dashboard ──────────
+    // Loads only core metadata + system_state (nextSubmissionId & notice_*)
+    // + returned-sample badge count. All tab lists load on demand via API.
+    DB.receptionistMode = true;
+    const [users, labs, tests, stateData, returnedCount] = await Promise.all([
+      fetchRequired('users', 'Loaded staff accounts', USER_PUBLIC_COLUMNS),
+      fetchRequired('labs', 'Loaded laboratory directory'),
+      fetchRequired('tests', 'Loaded analytical tests'),
+      fetchRequired('system_state', 'Loaded system settings'),
+      supabaseFetchRecReturnedCount().then(res => { report('Loaded review queue count'); return res; }),
+    ]);
+
+    if (returnedCount !== null) {
+      DB.users   = users || [];
+      DB.labs    = labs  || [];
+      DB.tests   = tests || [];
+      DB.samples = [];
+      DB.reports = [];
+      DB.events  = [];
+      DB.submissions = [];
+      DB.savedReports = [];
+      DB.muReports = [];
+      DB.muSampleMasses = [];
+      DB.sampleAnalysts = [];
+      DB.sampleInstrumentUsage = [];
+      DB.recReturnedCount = returnedCount;
+      _applySystemStateRows(stateData);
+      _normaliseCoreBooleans();
+
+      console.log('[DB] Receptionist lightweight load complete. Returned awaiting review:', DB.recReturnedCount);
+      window.__garlDbReady = true;
+      document.dispatchEvent(new CustomEvent('garl:db-ready'));
+      return;
+    }
+
+    // RPC migration not installed yet — fall through transparently to full load.
+    console.warn('[DB] Receptionist RPCs not installed — run sql/receptionist_rpcs.sql to reduce API calls. Falling back to full load.');
+    DB.receptionistMode = false;
+    DB.recReturnedCount = null;
   } else {
     DB.labStats = null;
     DB.labEngineerMode = false;
     DB.labEngineerLabId = null;
     DB.labEngineerHistoryLoaded = true;
+    DB.receptionistMode = false;
+    DB.recReturnedCount = null;
   }
 
   // Load all 13 tables from Supabase in parallel
@@ -2040,6 +2087,116 @@ async function ensureLabHistoryLoaded(labId, opts = {}) {
       returned: labSamples.filter(isSampleReturned).length,
     };
   }
+}
+
+/**
+ * Refresh ONLY samples with a specific status (used by Receptionist Review & Archived tabs).
+ */
+async function refreshSamplesByStatus(status) {
+  if (!status || !supabaseClient || typeof supabaseFetchByEq !== 'function') {
+    await refreshTable('samples');
+    return DB.samples.filter(s => s.status === status);
+  }
+  const rows = (await supabaseFetchByEq('samples', 'status', status)) || [];
+  const incomingIds = new Set(rows.map(r => r.id));
+  _replaceRowsInCache('samples', s => s.status === status || incomingIds.has(s.id), rows);
+  if (status === 'returned' && DB.receptionistMode) {
+    DB.recReturnedCount = rows.length;
+  }
+  return rows;
+}
+
+/**
+ * Refresh lightweight summary columns of saved_reports (omits heavy data_points JSONB)
+ * for the Receptionist Lab Reports list.
+ */
+async function refreshSavedReportsSummary() {
+  const SUMMARY_COLS = 'id,submission_id,report_type,report_number,report_issue_date,customer_name,sample_count,lab_id,lab_name,test_name,engineer_name,is_stale,created_at,updated_at';
+  try {
+    const rows = await supabaseFetch('saved_reports', SUMMARY_COLS);
+    if (rows) {
+      // Preserve any already-fetched full rows (with data_points) so open viewers stay intact.
+      const existingFull = new Map(
+        (DB.savedReports || [])
+          .filter(r => Array.isArray(r.data_points) && r.data_points.length > 0)
+          .map(r => [r.submission_id + '::' + r.report_type, r])
+      );
+      DB.savedReports = rows.map(r => {
+        const key = r.submission_id + '::' + r.report_type;
+        const full = existingFull.get(key);
+        if (full && full.updated_at === r.updated_at) return full;
+        return r;
+      });
+    }
+  } catch (err) {
+    console.warn('[DB] saved_reports summary refresh failed:', err.message);
+  }
+  return DB.savedReports;
+}
+
+/**
+ * Fetch ONE full saved_reports row (including data_points) when opening the viewer.
+ */
+async function fetchSavedReportFull(fullSubmissionId, reportType) {
+  if (!fullSubmissionId || !reportType) return null;
+  const cached = getSavedReport(fullSubmissionId, reportType);
+  if (cached && Array.isArray(cached.data_points)) return cached;
+  if (!supabaseClient || typeof supabaseFetchByFilters !== 'function') return cached;
+  const rows = (await supabaseFetchByFilters('saved_reports', {
+    submission_id: fullSubmissionId,
+    report_type: reportType,
+  })) || [];
+  if (!rows.length) return null;
+  const full = rows[0];
+  _replaceRowsInCache(
+    'savedReports',
+    r => r.submission_id === fullSubmissionId && r.report_type === reportType,
+    [full]
+  );
+  return full;
+}
+
+/**
+ * Fetch and merge a submission's samples, reports, and saved_reports for the
+ * Receptionist panels (Submission Details, Review, Customer ID editor).
+ */
+async function refreshRecSubmissionDetails(submissionId) {
+  if (!submissionId) return [];
+  if (!supabaseClient || typeof supabaseFetchByEq !== 'function' || typeof supabaseFetchByIn !== 'function') {
+    await refreshTable('samples');
+    return DB.samples.filter(s => s.submissionId === submissionId);
+  }
+  const subSamples = (await supabaseFetchByEq('samples', 'submissionId', submissionId)) || [];
+  _replaceRowsInCache('samples', s => s.submissionId === submissionId, subSamples);
+  if (!subSamples.length) return [];
+
+  const sampleIds = subSamples.map(s => s.id).filter(Boolean);
+  const sampleIdSet = new Set(sampleIds);
+  const sorted = [...subSamples].sort((a, b) => {
+    const aSeq = (a.sampleId || '').split('-').pop() || '';
+    const bSeq = (b.sampleId || '').split('-').pop() || '';
+    return aSeq.localeCompare(bSeq, undefined, { numeric: true });
+  });
+  const firstSampleId = sorted[0] ? (sorted[0].sampleId || sorted[0].sampleNumber || '') : '';
+  const fullSubId = getFullSubmissionId({ submissionId, firstSampleId });
+
+  const safeFetch = async (fn, label) => {
+    try {
+      return (await fn()) || [];
+    } catch (err) {
+      console.warn('[DB] Receptionist scoped fetch skipped for ' + label + ':', err.message);
+      return null;
+    }
+  };
+
+  const [reports, savedReports] = await Promise.all([
+    safeFetch(() => supabaseFetchByIn('reports', 'sample_id', sampleIds), 'reports'),
+    fullSubId ? safeFetch(() => supabaseFetchByEq('saved_reports', 'submission_id', fullSubId), 'saved_reports') : Promise.resolve([]),
+  ]);
+
+  if (reports !== null) _replaceRowsInCache('reports', r => sampleIdSet.has(r.sample_id), reports);
+  if (savedReports !== null && fullSubId) _replaceRowsInCache('savedReports', r => r.submission_id === fullSubId, savedReports);
+  return subSamples;
 }
 
 /* ── Workflow queries ────────────────────────────────────────── */

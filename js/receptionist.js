@@ -37,6 +37,30 @@ let mySubSearch = '';
 let activeReviewSubmissionId = null;
 let confirmCallback = null;
 
+// ── Pagination & cache state (reduce redundant API calls) ─────
+const REC_TAB_CACHE_TTL_MS = 60 * 1000; // 60s TTL across receptionist tabs
+let mySubTotalCount = 0;
+let mySubCache = new Map(); // key: `${filter}::${search}::${page}` -> { rows, totalCount, fetchedAt }
+let mySubRequestSeq = 0;
+let allSamplesTotalCount = 0;
+let allSamplesGrandTotal = 0;
+let allSamplesCache = new Map(); // key: `${status}::${page}` -> { rows, totalCount, allTotal, fetchedAt }
+let allSamplesRequestSeq = 0;
+let lastReviewRefreshAt = 0;
+let lastArchivedRefreshAt = 0;
+let lastReportsRefreshAt = 0;
+let lastReturnedCountRefreshAt = 0;
+let lookupRequestSeq = 0;
+
+function invalidateRecCaches(opts = {}) {
+  const { mySub = true, allSamples = true, review = false, archived = false, reports = false } = opts;
+  if (mySub) mySubCache.clear();
+  if (allSamples) allSamplesCache.clear();
+  if (review) lastReviewRefreshAt = 0;
+  if (archived) lastArchivedRefreshAt = 0;
+  if (reports) lastReportsRefreshAt = 0;
+}
+
 async function initReceptionist() {
   recSession = requireAuth('receptionist');
   if (!recSession) return;
@@ -55,10 +79,12 @@ async function initReceptionist() {
 
   try {
     await initDB({
+      mode: 'receptionist',
       onProgress: (done, total, label) => {
         if (window.GARLLoader) GARLLoader.setProgress(done, total, label);
       },
     });
+    lastReturnedCountRefreshAt = Date.now();
     renderSidebarUser();
     wireLogout();
     renderPendingTable();
@@ -104,25 +130,65 @@ async function switchRecTab(tabId) {
     }
   });
 
-  // Pull the newest samples so returns/resubmissions from other users show up
-  if (tabId === 'rec-tab-submissions' || tabId === 'rec-tab-review' || tabId === 'rec-tab-archived' || tabId === 'rec-tab-all-samples') {
-    if (window.GARLLoader) {
-      if (tabId === 'rec-tab-submissions') GARLLoader.renderTableSkeleton('my-submissions-tbody', 9, 6);
-      if (tabId === 'rec-tab-review')      GARLLoader.renderTableSkeleton('review-tbody', 9, 5);
-      if (tabId === 'rec-tab-archived')    GARLLoader.renderTableSkeleton('archived-tbody', 9, 5);
-      if (tabId === 'rec-tab-all-samples') GARLLoader.renderTableSkeleton('displayTableBody', 7, 7);
-    }
+  // Smart per-tab loading with 60s cache TTL — never re-downloads the full
+  // samples table on every tab switch.
+  const now = Date.now();
+  if (tabId !== 'rec-tab-new' && typeof DB !== 'undefined' && DB.receptionistMode && (now - lastReturnedCountRefreshAt) >= REC_TAB_CACHE_TTL_MS) {
     try {
-      await refreshTable('samples');
+      if (typeof supabaseFetchRecReturnedCount === 'function') {
+        const cnt = await supabaseFetchRecReturnedCount();
+        if (cnt !== null) {
+          DB.recReturnedCount = cnt;
+          lastReturnedCountRefreshAt = Date.now();
+        }
+      }
     } catch (err) {
-      console.warn('[RECEPTIONIST] Could not refresh samples, using cached data:', err.message);
+      console.warn('[RECEPTIONIST] Could not refresh returned count:', err.message);
+    }
+  }
+
+  if (tabId === 'rec-tab-review' && (now - lastReviewRefreshAt) >= REC_TAB_CACHE_TTL_MS) {
+    if (window.GARLLoader) GARLLoader.renderTableSkeleton('review-tbody', 9, 5);
+    try {
+      if (typeof refreshSamplesByStatus === 'function') {
+        await refreshSamplesByStatus('returned');
+      } else {
+        await refreshTable('samples');
+      }
+      lastReviewRefreshAt = Date.now();
+      lastReturnedCountRefreshAt = lastReviewRefreshAt;
+    } catch (err) {
+      console.warn('[RECEPTIONIST] Could not refresh returned samples, using cached data:', err.message);
+    }
+  }
+  if (tabId === 'rec-tab-archived' && (now - lastArchivedRefreshAt) >= REC_TAB_CACHE_TTL_MS) {
+    if (window.GARLLoader) GARLLoader.renderTableSkeleton('archived-tbody', 9, 5);
+    try {
+      if (typeof refreshSamplesByStatus === 'function') {
+        await refreshSamplesByStatus('archived');
+      } else {
+        await refreshTable('samples');
+      }
+      lastArchivedRefreshAt = Date.now();
+    } catch (err) {
+      console.warn('[RECEPTIONIST] Could not refresh archived samples, using cached data:', err.message);
+    }
+  }
+  if (tabId === 'rec-tab-reports' && (now - lastReportsRefreshAt) >= REC_TAB_CACHE_TTL_MS) {
+    try {
+      if (typeof refreshSavedReportsSummary === 'function') {
+        await refreshSavedReportsSummary();
+      }
+      lastReportsRefreshAt = Date.now();
+    } catch (err) {
+      console.warn('[RECEPTIONIST] Could not refresh saved reports summary:', err.message);
     }
   }
 
   refreshReviewCounts();
 
   if (tabId === 'rec-tab-submissions') {
-    renderMySubmissions();
+    await renderMySubmissions();
     if (window.GARLLoader) GARLLoader.reveal('my-submissions-tbody');
   }
   if (tabId === 'rec-tab-review') {
@@ -137,7 +203,7 @@ async function switchRecTab(tabId) {
   }
   if (tabId === 'rec-tab-all-samples') {
     currentPage = 1;
-    renderSamplesTable();
+    await renderSamplesTable();
     if (window.GARLLoader) GARLLoader.reveal('displayTableBody');
   }
   if (tabId === 'rec-tab-reports') renderLabReports();
@@ -145,7 +211,9 @@ async function switchRecTab(tabId) {
 
 /** Update the tab badges that show how many samples need reception review. */
 function refreshReviewCounts() {
-  const count = getReturnedSampleCount();
+  const count = (typeof DB !== 'undefined' && DB.receptionistMode && typeof DB.recReturnedCount === 'number')
+    ? DB.recReturnedCount
+    : getReturnedSampleCount();
   const tabBtn = document.querySelector('[data-tab="rec-tab-review"]');
   if (tabBtn) {
     tabBtn.textContent = count > 0 ? '↩ Review Samples (' + count + ')' : '↩ Review Samples';
@@ -560,10 +628,18 @@ function getFilteredMySubmissionSamples(submissionId) {
 /** Open the shared slide-from-right panel to edit customer IDs for
  *  already-submitted samples. Reuses #rec-customer-id-panel-overlay so it is
  *  the exact same window that opens from the New Submission tab. */
-function toggleRecSubCustomerIdPanel(submissionId) {
+async function toggleRecSubCustomerIdPanel(submissionId) {
   const body = document.getElementById('rec-customer-id-panel-body');
   const title = document.getElementById('rec-customer-id-panel-title');
   if (!body || !title) return;
+
+  if (submissionId && typeof refreshRecSubmissionDetails === 'function') {
+    try {
+      await refreshRecSubmissionDetails(submissionId);
+    } catch (err) {
+      console.warn('[RECEPTIONIST] Could not refresh submission for Customer ID editor:', err.message);
+    }
+  }
 
   const rows = getFilteredMySubmissionSamples(submissionId);
   title.textContent = submissionId
@@ -853,6 +929,7 @@ async function handleSubmissionSubmit(e) {
       }
     }
 
+    invalidateRecCaches({ mySub: true, allSamples: true });
     showToast('Submission #' + newSubmission.submissionId + ' registered with ' + pendingSamples.length + ' sample(s)!', 'success');
     renderIntakeConfirmation(newSubmission, newSamples, lab, labCode, customerName, customerContact, cnic, sampleLocation);
 
@@ -976,8 +1053,8 @@ function wireReceptionistEvents() {
   }
   if (mySubNext) {
     mySubNext.addEventListener('click', () => {
-      const submissions = getMySubmissionGroups();
-      const totalPages = Math.ceil(submissions.length / MY_SUB_PER_PAGE) || 1;
+      const total = mySubTotalCount || getMySubmissionGroups().length;
+      const totalPages = Math.ceil(total / MY_SUB_PER_PAGE) || 1;
       if (mySubPage < totalPages) { mySubPage++; renderMySubmissions(); }
     });
   }
@@ -985,12 +1062,13 @@ function wireReceptionistEvents() {
   // Submission form submit
   document.getElementById('submissionForm').addEventListener('submit', handleSubmissionSubmit);
 
-  // Pagination
+  // Pagination (All Samples)
   document.getElementById('prevPageBtn').addEventListener('click', () => {
     if (currentPage > 1) { currentPage--; renderSamplesTable(); }
   });
   document.getElementById('nextPageBtn').addEventListener('click', () => {
-    const totalPages = Math.ceil((DB.samples.length || 0) / rowsPerPage) || 1;
+    const total = allSamplesTotalCount || (DB.samples.length || 0);
+    const totalPages = Math.ceil(total / rowsPerPage) || 1;
     if (currentPage < totalPages) { currentPage++; renderSamplesTable(); }
   });
 
@@ -1078,11 +1156,20 @@ function wireReceptionistEvents() {
   }
   const mySubSearchInput = document.getElementById('mySubSearch');
   if (mySubSearchInput) {
-    mySubSearchInput.addEventListener('input', debounce(() => {
-      mySubSearch = mySubSearchInput.value.trim();
+    const runMySubSearch = () => {
+      const next = mySubSearchInput.value.trim();
+      if (next === mySubSearch) return;
+      mySubSearch = next;
       mySubPage = 1;
       renderMySubmissions();
-    }, 250));
+    };
+    mySubSearchInput.addEventListener('input', debounce(runMySubSearch, 350));
+    mySubSearchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        runMySubSearch();
+      }
+    });
   }
 
   // ── Review queue pagination ──
@@ -1173,11 +1260,18 @@ function wireReceptionistEvents() {
     });
   }
 
-  // Sample lookup
+  // Sample lookup (debounced server-side API search)
   const lookupInput = document.getElementById('lookup-input');
   if (lookupInput) {
-    lookupInput.addEventListener('input', debounce(renderLookup, 300));
+    lookupInput.addEventListener('input', debounce(renderLookup, 350));
+    lookupInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        renderLookup();
+      }
+    });
     document.getElementById('lookup-clear').addEventListener('click', () => {
+      lookupRequestSeq++;
       lookupInput.value = '';
       document.getElementById('lookup-results').innerHTML = '';
     });
@@ -1198,71 +1292,34 @@ function getMySubmissionGroups() {
     .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
 }
 
-// ── My Submissions (Grouped, with Generate Report button) ─────
-function renderMySubmissions() {
-  const tbody = document.getElementById('my-submissions-tbody');
-  let submissions = getMySubmissionGroups();
-
-  // Apply the All / Needs Review filter
-  if (mySubFilter === 'review') {
-    submissions = submissions.filter(sub => sub.hasReturned);
+function _formatRecSampleRange(sub) {
+  if (sub.sampleCount === 1) {
+    return escHtml(sub.firstSampleId || '—');
   }
-  // Apply the toolbar search
-  if (mySubSearch) {
-    const q = mySubSearch.toLowerCase();
-    submissions = submissions.filter(sub =>
-      (sub.submissionId || '').toLowerCase().includes(q) ||
-      (sub.customer_name || '').toLowerCase().includes(q) ||
-      (sub.test_name || '').toLowerCase().includes(q) ||
-      (sub.samples || []).some(s => (s.sampleId || '').toLowerCase().includes(q))
-    );
+  if (sub.firstSampleId && sub.lastSampleId) {
+    const firstParts = String(sub.firstSampleId).split('-');
+    const lastParts  = String(sub.lastSampleId).split('-');
+    const prefix = firstParts.slice(0, -1).join('-');
+    const firstSeq = firstParts[firstParts.length - 1];
+    const lastSeq  = lastParts[lastParts.length - 1];
+    if (firstSeq && lastSeq && firstSeq !== lastSeq) {
+      return escHtml(prefix) + '-<strong>' + escHtml(firstSeq) + ' to ' + escHtml(lastSeq) + '</strong>';
+    }
+    return escHtml(sub.firstSampleId);
   }
+  return '—';
+}
 
-    if (!submissions.length) {
-      const emptyMsg = mySubFilter === 'review' ? 'No samples currently need review' : 'No submissions yet';
-      tbody.innerHTML = '<tr><td colspan="8"><div class="empty-state"><div class="empty-icon">📋</div><p>' + emptyMsg + '</p></div></td></tr>';
-    document.getElementById('my-sub-pagination').style.display = 'none';
-    return;
-  }
-
-  const totalPages = Math.ceil(submissions.length / MY_SUB_PER_PAGE) || 1;
-  if (mySubPage < 1) mySubPage = 1;
-  if (mySubPage > totalPages) mySubPage = totalPages;
-
-  const startIndex = (mySubPage - 1) * MY_SUB_PER_PAGE;
-  const endIndex = startIndex + MY_SUB_PER_PAGE;
-  const pageData = submissions.slice(startIndex, endIndex);
-
+function _renderMySubmissionsRows(pageData, tbody) {
   tbody.innerHTML = pageData.map(sub => {
     const lab = getLab(sub.lab_id);
-    const reports = getReportsForSubmission(sub.submissionId);
-    const reportNumbers = reports.map(r => r.report_number).filter(Boolean).join(', ');
+    const sampleRange = _formatRecSampleRange(sub);
+    const completedDate = sub.completedDate || null;
+    const returnReasons = typeof sub.returnReasons === 'string'
+      ? sub.returnReasons.split(' · ').map(formatReasonWithNote).filter(Boolean).join(' · ')
+      : [...new Set((sub.returnedSamples || []).map(s => formatReasonWithNote(s.return_reason)).filter(Boolean))].join(' · ');
 
-    let sampleRange = '—';
-    if (sub.sampleCount === 1) {
-      sampleRange = escHtml(sub.firstSampleId);
-    } else if (sub.firstSampleId && sub.lastSampleId) {
-      const firstParts = sub.firstSampleId.split('-');
-      const lastParts  = sub.lastSampleId.split('-');
-      const prefix = firstParts.slice(0, -1).join('-');
-      const firstSeq = firstParts[firstParts.length - 1];
-      const lastSeq  = lastParts[lastParts.length - 1];
-      if (firstSeq && lastSeq && firstSeq !== lastSeq) {
-        sampleRange = escHtml(prefix) + '-<strong>' + firstSeq + ' to ' + lastSeq + '</strong>';
-      } else {
-        sampleRange = escHtml(sub.firstSampleId);
-      }
-    }
-
-    // A sample counts as finished once completed OR archived
-    const completedDates = sub.samples
-      .map(s => s.completed_at || s.archived_at)
-      .filter(Boolean).sort().reverse();
-    const completedDate = completedDates[0] || null;
-
-    const returnReasons = [...new Set(sub.returnedSamples.map(s => formatReasonWithNote(s.return_reason)).filter(Boolean))].join(' · ');
-
-    return '<tr class="clickable' + (sub.hasReturned ? ' needs-review-row' : '') + '" onclick="openRecSubmissionPanel(\'' + sub.submissionId + '\')">' +
+    return '<tr class="clickable' + (sub.hasReturned ? ' needs-review-row' : '') + '" onclick="openRecSubmissionPanel(\'' + escHtml(sub.submissionId) + '\')">' +
       '<td><strong style="color:var(--clr-primary);font-size:0.82rem;">#' + escHtml(sub.submissionId) + '</strong></td>' +
       '<td>' + escHtml(sub.customer_name || '—') + '</td>' +
       '<td class="muted">' + (lab ? escHtml(lab.lab_name) : '—') + '</td>' +
@@ -1273,24 +1330,128 @@ function renderMySubmissions() {
         (sub.hasReturned ? ' <span class="badge badge-returned" title="' + escHtml(returnReasons) + '">↩ ' + sub.returnedCount + '</span>' : '') +
       '</td>' +
       '<td class="muted" style="font-size:0.75rem;">' + (completedDate ? formatDate(completedDate) : '—') + '</td>' +
-      '<td style="text-align:center;"><button type="button" class="btn btn-secondary btn-sm" onclick="event.stopPropagation();toggleRecSubCustomerIdPanel(\'' + sub.submissionId + '\')">🏷️ Customer ID</button></td>' +
+      '<td style="text-align:center;"><button type="button" class="btn btn-secondary btn-sm" onclick="event.stopPropagation();toggleRecSubCustomerIdPanel(\'' + escHtml(sub.submissionId) + '\')">🏷️ Customer ID</button></td>' +
     '</tr>';
   }).join('');
+}
 
-  // Update pagination controls
+function _updateMySubPaginationUI(totalCount, page) {
   const pagination = document.getElementById('my-sub-pagination');
   const prevBtn = document.getElementById('mySubPrevBtn');
   const nextBtn = document.getElementById('mySubNextBtn');
   const pageIndicator = document.getElementById('mySubPageIndicator');
-
-  if (totalPages <= 1) {
+  const totalPages = Math.ceil(totalCount / MY_SUB_PER_PAGE) || 1;
+  if (!pagination) return;
+  if (totalCount === 0 || totalPages <= 1) {
     pagination.style.display = 'none';
   } else {
     pagination.style.display = '';
-    prevBtn.disabled = mySubPage <= 1;
-    nextBtn.disabled = mySubPage >= totalPages;
-    if (pageIndicator) pageIndicator.textContent = 'Page ' + mySubPage + ' of ' + totalPages;
+    if (prevBtn) prevBtn.disabled = page <= 1;
+    if (nextBtn) nextBtn.disabled = page >= totalPages;
+    if (pageIndicator) pageIndicator.textContent = 'Page ' + page + ' of ' + totalPages;
   }
+}
+
+// ── My Submissions (Grouped, API-paginated 10/page) ──────────
+async function renderMySubmissions(opts = {}) {
+  const tbody = document.getElementById('my-submissions-tbody');
+  if (!tbody) return;
+
+  const force = !!(opts && opts.force);
+  const cacheKey = mySubFilter + '::' + mySubSearch + '::' + mySubPage;
+  const cached = mySubCache.get(cacheKey);
+  if (!force && cached && (Date.now() - cached.fetchedAt) < REC_TAB_CACHE_TTL_MS) {
+    mySubTotalCount = cached.totalCount;
+    if (!cached.rows.length) {
+      const emptyMsg = mySubFilter === 'review' ? 'No samples currently need review' : 'No submissions yet';
+      tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state"><div class="empty-icon">📋</div><p>' + emptyMsg + '</p></div></td></tr>';
+    } else {
+      _renderMySubmissionsRows(cached.rows, tbody);
+    }
+    _updateMySubPaginationUI(cached.totalCount, mySubPage);
+    return;
+  }
+
+  const seq = ++mySubRequestSeq;
+  if (typeof supabaseFetchMySubmissionsPage === 'function' && recSession && recSession.id) {
+    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;padding:24px;color:var(--txt-muted);">Loading submissions…</td></tr>';
+    try {
+      const result = await supabaseFetchMySubmissionsPage({
+        collectedBy: recSession.id,
+        filter: mySubFilter,
+        search: mySubSearch,
+        page: mySubPage,
+        pageSize: MY_SUB_PER_PAGE,
+      });
+      if (seq !== mySubRequestSeq) return; // superseded by newer search/filter/page
+
+      if (result !== null) {
+        const totalPages = Math.max(1, Math.ceil(result.total_count / MY_SUB_PER_PAGE));
+        if (mySubPage > totalPages) {
+          mySubPage = totalPages;
+          return renderMySubmissions({ force: true });
+        }
+        mySubTotalCount = result.total_count;
+        mySubCache.set(cacheKey, {
+          rows: result.rows,
+          totalCount: result.total_count,
+          fetchedAt: Date.now(),
+        });
+        if (!result.rows.length) {
+          const emptyMsg = mySubFilter === 'review' ? 'No samples currently need review' : 'No submissions yet';
+          tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state"><div class="empty-icon">📋</div><p>' + emptyMsg + '</p></div></td></tr>';
+        } else {
+          _renderMySubmissionsRows(result.rows, tbody);
+        }
+        _updateMySubPaginationUI(result.total_count, mySubPage);
+        return;
+      }
+    } catch (err) {
+      if (seq !== mySubRequestSeq) return;
+      console.warn('[RECEPTIONIST] My Submissions RPC failed, falling back to local data:', err.message);
+    }
+  }
+
+  // Fallback: RPC unavailable or failed — paginate locally from DB.samples
+  let submissions = getMySubmissionGroups();
+  if (mySubFilter === 'review') {
+    submissions = submissions.filter(sub => sub.hasReturned);
+  }
+  if (mySubSearch) {
+    const q = mySubSearch.toLowerCase();
+    submissions = submissions.filter(sub =>
+      (sub.submissionId || '').toLowerCase().includes(q) ||
+      (sub.customer_name || '').toLowerCase().includes(q) ||
+      (sub.test_name || '').toLowerCase().includes(q) ||
+      (sub.samples || []).some(s => (s.sampleId || '').toLowerCase().includes(q))
+    );
+  }
+
+  mySubTotalCount = submissions.length;
+  if (!submissions.length) {
+    const emptyMsg = mySubFilter === 'review' ? 'No samples currently need review' : 'No submissions yet';
+    tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state"><div class="empty-icon">📋</div><p>' + emptyMsg + '</p></div></td></tr>';
+    _updateMySubPaginationUI(0, 1);
+    return;
+  }
+
+  const totalPages = Math.ceil(submissions.length / MY_SUB_PER_PAGE) || 1;
+  if (mySubPage < 1) mySubPage = 1;
+  if (mySubPage > totalPages) mySubPage = totalPages;
+
+  const startIndex = (mySubPage - 1) * MY_SUB_PER_PAGE;
+  const pageData = submissions.slice(startIndex, startIndex + MY_SUB_PER_PAGE).map(sub => {
+    const completedDates = sub.samples
+      .map(s => s.completed_at || s.archived_at)
+      .filter(Boolean).sort().reverse();
+    return {
+      ...sub,
+      completedDate: completedDates[0] || null,
+    };
+  });
+
+  _renderMySubmissionsRows(pageData, tbody);
+  _updateMySubPaginationUI(submissions.length, mySubPage);
 }
 
 // ── Review Queue (samples returned by the lab) ────────────────
@@ -1424,10 +1585,18 @@ function renderArchivedSamples() {
 }
 
 // ── Review Panel: edit & resubmit or archive ──────────────────
-function openReviewPanel(submissionId) {
+async function openReviewPanel(submissionId) {
   const body = document.getElementById('rec-review-body');
   const footer = document.getElementById('rec-review-footer');
   if (!body) return;
+
+  if (typeof refreshRecSubmissionDetails === 'function') {
+    try {
+      await refreshRecSubmissionDetails(submissionId);
+    } catch (err) {
+      console.warn('[RECEPTIONIST] Could not refresh submission details for review:', err.message);
+    }
+  }
 
   const samples = DB.samples.filter(s => s.submissionId === submissionId);
   const returned = samples.filter(isSampleReturned);
@@ -1608,10 +1777,11 @@ async function handleReassignSingleSampleForReanalysis(sampleId) {
       try {
         const actor = currentUser();
         const rev = await createReanalysisSample(sample, '', '', actor);
+        invalidateRecCaches({ mySub: true, allSamples: true });
         showToast('Revision sample ' + rev.sampleId + ' created and sent to the lab queue.', 'success');
-        renderMySubmissions();
+        renderMySubmissions({ force: true });
         renderReviewQueue();
-        renderSamplesTable();
+        renderSamplesTable({ force: true });
         // Re-open the panel to reflect changes
         openRecSubmissionPanel(sample.submissionId);
       } catch (err) {
@@ -1644,10 +1814,11 @@ async function handleReassignAllSamplesForReanalysis(submissionId) {
       try {
         const actor = currentUser();
         const created = await createReanalysisSamplesBatch(completed, '', '', actor);
+        invalidateRecCaches({ mySub: true, allSamples: true });
         showToast(created.length + ' revision sample(s) created and sent to the lab queue.', 'success');
-        renderMySubmissions();
+        renderMySubmissions({ force: true });
         renderReviewQueue();
-        renderSamplesTable();
+        renderSamplesTable({ force: true });
       } catch (err) {
         console.error('[RECEPTIONIST] Reassign failed:', err);
         showToast(err.message || 'Could not create revision samples.', 'error');
@@ -1682,11 +1853,15 @@ async function handleReviewResubmit() {
         activeReviewSubmissionId = null;
         closePanel('rec-review-overlay');
         await markSavedReportsStale(fullId);
+        if (typeof DB !== 'undefined' && DB.receptionistMode && typeof DB.recReturnedCount === 'number') {
+          DB.recReturnedCount = Math.max(0, DB.recReturnedCount - items.length);
+        }
+        invalidateRecCaches({ mySub: true, allSamples: true, review: true, reports: true });
         showToast(items.length + ' sample(s) resubmitted to the lab.', 'success');
         refreshReviewCounts();
-        renderMySubmissions();
+        renderMySubmissions({ force: true });
         renderReviewQueue();
-        renderSamplesTable();
+        renderSamplesTable({ force: true });
       } catch (err) {
         console.error('[RECEPTIONIST] Resubmit failed:', err);
         showToast(err.message || 'Could not resubmit samples.', 'error');
@@ -1748,12 +1923,16 @@ async function handleReviewArchive() {
         await archiveReturnedSamples(ids, reason, note);
         activeReviewSubmissionId = null;
         closePanel('rec-review-overlay');
+        if (typeof DB !== 'undefined' && DB.receptionistMode && typeof DB.recReturnedCount === 'number') {
+          DB.recReturnedCount = Math.max(0, DB.recReturnedCount - ids.length);
+        }
+        invalidateRecCaches({ mySub: true, allSamples: true, review: true, archived: true });
         showToast(ids.length + ' sample(s) archived.', 'success');
         refreshReviewCounts();
-        renderMySubmissions();
+        renderMySubmissions({ force: true });
         renderReviewQueue();
         renderArchivedSamples();
-        renderSamplesTable();
+        renderSamplesTable({ force: true });
       } catch (err) {
         console.error('[RECEPTIONIST] Archive failed:', err);
         showToast(err.message || 'Could not archive samples.', 'error');
@@ -1777,11 +1956,12 @@ async function handleRestoreArchived(sampleId) {
     async () => {
       try {
         await restoreArchivedSamples([sampleId]);
+        invalidateRecCaches({ mySub: true, allSamples: true, archived: true });
         showToast('Sample restored to the lab queue.', 'success');
         refreshReviewCounts();
         renderArchivedSamples();
-        renderMySubmissions();
-        renderSamplesTable();
+        renderMySubmissions({ force: true });
+        renderSamplesTable({ force: true });
       } catch (err) {
         console.error('[RECEPTIONIST] Restore failed:', err);
         showToast(err.message || 'Could not restore sample.', 'error');
@@ -1825,80 +2005,122 @@ async function generateReportForSubmission(submissionId) {
   }
 }
 
-// ── Paginated Samples Table ───────────────────────────────────
-function renderSamplesTable() {
-  const allSamples = DB.samples || [];
+// ── Paginated Samples Table (API-backed 10/page) ──────────────
+function _renderAllSamplesRows(paginatedData, displayTableBody) {
+  displayTableBody.innerHTML = '';
+  if (!paginatedData || paginatedData.length === 0) {
+    displayTableBody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:var(--sp-8);color:var(--txt-muted);">No samples registered yet.</td></tr>';
+    return;
+  }
+  paginatedData.forEach(sample => {
+    const elements = sample.selectedElements || [];
+    const row = document.createElement('tr');
+    row.innerHTML =
+      '<td><strong style="color:var(--clr-primary);font-size:0.82rem;">' + escHtml(sample.sampleId || sample.id) + '</strong></td>' +
+      '<td class="muted">' + escHtml(sample.submissionId || '—') + '</td>' +
+      '<td>' + escHtml(sample.sampleName || sample.customer_name || '—') + '</td>' +
+      '<td class="muted">' + escHtml(sample.sampleType || '—') + '</td>' +
+      '<td style="font-size:0.78rem;">' + (elements.length > 0 ? escHtml(elements.map(normalizeElementSymbol).join(', ')) : '—') + '</td>' +
+      '<td>' + statusBadge(sample.status || 'received') + '</td>' +
+      '<td class="muted">' + formatDateTime(sample.created_at) + '</td>';
+    displayTableBody.appendChild(row);
+  });
+}
+
+function _updateAllSamplesPaginationUI(allTotal, filteredTotal, statusFilter, page) {
+  const countEl = document.getElementById('total-sample-count');
+  if (countEl) {
+    countEl.textContent = allTotal + ' total' + (statusFilter ? ' · ' + filteredTotal + ' shown' : '');
+  }
+  const totalPages = Math.ceil(filteredTotal / rowsPerPage) || 1;
+  const indicator = document.getElementById('pageIndicator');
+  const prevBtn = document.getElementById('prevPageBtn');
+  const nextBtn = document.getElementById('nextPageBtn');
+  if (indicator) indicator.textContent = 'Page ' + page + ' of ' + totalPages;
+  if (prevBtn) prevBtn.disabled = (page <= 1);
+  if (nextBtn) nextBtn.disabled = (page >= totalPages);
+}
+
+async function renderSamplesTable(opts = {}) {
+  const displayTableBody = document.getElementById('displayTableBody');
+  if (!displayTableBody) return;
+
   const statusFilterEl = document.getElementById('all-samples-status-filter');
   const statusFilter = statusFilterEl ? statusFilterEl.value : '';
+  const force = !!(opts && opts.force);
+  const cacheKey = statusFilter + '::' + currentPage;
+  const cached = allSamplesCache.get(cacheKey);
+  if (!force && cached && (Date.now() - cached.fetchedAt) < REC_TAB_CACHE_TTL_MS) {
+    allSamplesTotalCount = cached.totalCount;
+    allSamplesGrandTotal = cached.allTotal;
+    _renderAllSamplesRows(cached.rows, displayTableBody);
+    _updateAllSamplesPaginationUI(cached.allTotal, cached.totalCount, statusFilter, currentPage);
+    return;
+  }
+
+  const seq = ++allSamplesRequestSeq;
+  if (typeof supabaseFetchRecSamplesPage === 'function') {
+    displayTableBody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:var(--sp-6);color:var(--txt-muted);">Loading samples…</td></tr>';
+    try {
+      const result = await supabaseFetchRecSamplesPage({
+        status: statusFilter,
+        page: currentPage,
+        pageSize: rowsPerPage,
+      });
+      if (seq !== allSamplesRequestSeq) return;
+      if (result !== null) {
+        const totalPages = Math.max(1, Math.ceil(result.total_count / rowsPerPage));
+        if (currentPage > totalPages) {
+          currentPage = totalPages;
+          return renderSamplesTable({ force: true });
+        }
+        allSamplesTotalCount = result.total_count;
+        allSamplesGrandTotal = result.all_total;
+        allSamplesCache.set(cacheKey, {
+          rows: result.rows,
+          totalCount: result.total_count,
+          allTotal: result.all_total,
+          fetchedAt: Date.now(),
+        });
+        _renderAllSamplesRows(result.rows, displayTableBody);
+        _updateAllSamplesPaginationUI(result.all_total, result.total_count, statusFilter, currentPage);
+        return;
+      }
+    } catch (err) {
+      if (seq !== allSamplesRequestSeq) return;
+      console.warn('[RECEPTIONIST] All Samples RPC failed, falling back to local data:', err.message);
+    }
+  }
+
+  // Fallback: RPC unavailable or failed — paginate locally from DB.samples
+  const allSamples = DB.samples || [];
   const samples = statusFilter
     ? allSamples.filter(s => s.status === statusFilter)
     : allSamples;
-  document.getElementById('total-sample-count').textContent =
-    allSamples.length + ' total' + (statusFilter ? ' · ' + samples.length + ' shown' : '');
-
   const reversedSamples = [...samples].reverse();
   const totalRows = reversedSamples.length;
   const totalPages = Math.ceil(totalRows / rowsPerPage) || 1;
-
   if (currentPage > totalPages) currentPage = totalPages;
   if (currentPage < 1) currentPage = 1;
-
   const startIndex = (currentPage - 1) * rowsPerPage;
-  const endIndex = startIndex + rowsPerPage;
-  const paginatedData = reversedSamples.slice(startIndex, endIndex);
+  const paginatedData = reversedSamples.slice(startIndex, startIndex + rowsPerPage);
 
-  const displayTableBody = document.getElementById('displayTableBody');
-  displayTableBody.innerHTML = '';
-
-  if (paginatedData.length === 0) {
-    displayTableBody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:var(--sp-8);color:var(--txt-muted);">No samples registered yet.</td></tr>';
-  } else {
-    paginatedData.forEach(sample => {
-      const elements = sample.selectedElements || [];
-      const row = document.createElement('tr');
-      row.innerHTML =
-        '<td><strong style="color:var(--clr-primary);font-size:0.82rem;">' + escHtml(sample.sampleId || sample.id) + '</strong></td>' +
-        '<td class="muted">' + escHtml(sample.submissionId || '—') + '</td>' +
-        '<td>' + escHtml(sample.sampleName || sample.customer_name || '—') + '</td>' +
-        '<td class="muted">' + escHtml(sample.sampleType || '—') + '</td>' +
-        '<td style="font-size:0.78rem;">' + (elements.length > 0 ? escHtml(elements.map(normalizeElementSymbol).join(', ')) : '—') + '</td>' +
-        '<td>' + statusBadge(sample.status || 'received') + '</td>' +
-        '<td class="muted">' + formatDateTime(sample.created_at) + '</td>';
-      displayTableBody.appendChild(row);
-    });
-  }
-
-  document.getElementById('pageIndicator').textContent = 'Page ' + currentPage + ' of ' + totalPages;
-  document.getElementById('prevPageBtn').disabled = (currentPage === 1);
-  document.getElementById('nextPageBtn').disabled = (currentPage >= totalPages);
+  allSamplesTotalCount = totalRows;
+  allSamplesGrandTotal = allSamples.length;
+  _renderAllSamplesRows(paginatedData, displayTableBody);
+  _updateAllSamplesPaginationUI(allSamples.length, totalRows, statusFilter, currentPage);
 }
 
-// ── Sample Lookup ─────────────────────────────────────────────
-function renderLookup() {
-  const q = document.getElementById('lookup-input').value.trim().toLowerCase();
-  const container = document.getElementById('lookup-results');
-  if (!q) { container.innerHTML = ''; return; }
-
-  const matches = DB.samples.filter(s =>
-    (s.sampleId || '').toLowerCase().includes(q) ||
-    (s.submissionId || '').toLowerCase().includes(q) ||
-    (s.sampleName || '').toLowerCase().includes(q) ||
-    (s.customer_name || '').toLowerCase().includes(q) ||
-    (s.customer_contact || '').toLowerCase().includes(q) ||
-    (s.cnic || '').toLowerCase().includes(q) ||
-    (s.id || '').toLowerCase().includes(q) ||
-    ((s.selectedElements || []).join(',').toLowerCase().includes(q))
-  );
-
-  if (!matches.length) {
+// ── Sample Lookup (Server-side API search) ────────────────────
+function _renderLookupCards(matches, q, container) {
+  if (!matches || !matches.length) {
     container.innerHTML = '<div class="card card-sm" style="text-align:center;color:var(--txt-muted);padding:var(--sp-8);">No samples found matching "' + escHtml(q) + '"</div>';
     return;
   }
 
   container.innerHTML = matches.slice(0, 10).map(s => {
     const lab = getLab(s.lab_id);
-    const test = getTest(s.test_id);
-    const report = getReportForSample(s.id);
+    const reportNumber = s.report_number || (getReportForSample(s.id)?.report_number) || '';
     const elements = s.selectedElements || [];
     return '<div class="card card-sm card-elevated" style="margin-bottom:var(--sp-3);">' +
       '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:var(--sp-3);">' +
@@ -1915,13 +2137,62 @@ function renderLookup() {
         '<div class="detail-row"><span class="detail-label">Test</span><span class="detail-value">' + escHtml(s.test_name || '—') + '</span></div>' +
         '<div class="detail-row" style="grid-column:1/-1;"><span class="detail-label">Elements (' + elements.length + ')</span><span class="detail-value">' + (elements.length > 0 ? escHtml(elements.map(normalizeElementSymbol).join(', ')) : '—') + '</span></div>' +
       '</div>' +
-      (report ? '<div style="margin-top:var(--sp-3);padding:var(--sp-2) var(--sp-3);background:rgba(16,185,129,0.1);border-radius:var(--r-md);font-size:0.8rem;color:#059669;">📄 Report: ' + escHtml(report.report_number) + '</div>' : '') +
+      (reportNumber ? '<div style="margin-top:var(--sp-3);padding:var(--sp-2) var(--sp-3);background:rgba(16,185,129,0.1);border-radius:var(--r-md);font-size:0.8rem;color:#059669;">📄 Report: ' + escHtml(reportNumber) + '</div>' : '') +
     '</div>';
   }).join('');
 }
 
+async function renderLookup() {
+  const input = document.getElementById('lookup-input');
+  const container = document.getElementById('lookup-results');
+  if (!input || !container) return;
+  const q = input.value.trim();
+  if (!q) {
+    lookupRequestSeq++;
+    container.innerHTML = '';
+    return;
+  }
+
+  const seq = ++lookupRequestSeq;
+  if (typeof supabaseSearchSamplesLookup === 'function') {
+    container.innerHTML = '<div class="card card-sm" style="text-align:center;color:var(--txt-muted);padding:var(--sp-6);">Searching samples…</div>';
+    try {
+      const apiMatches = await supabaseSearchSamplesLookup(q, 10);
+      if (seq !== lookupRequestSeq) return; // superseded by newer input
+      if (apiMatches !== null) {
+        _renderLookupCards(apiMatches, q, container);
+        return;
+      }
+    } catch (err) {
+      if (seq !== lookupRequestSeq) return;
+      console.warn('[RECEPTIONIST] Sample Lookup RPC failed, falling back to local search:', err.message);
+    }
+  }
+
+  // Fallback: RPC unavailable or failed — search in-memory DB.samples
+  const ql = q.toLowerCase();
+  const matches = DB.samples.filter(s =>
+    (s.sampleId || '').toLowerCase().includes(ql) ||
+    (s.submissionId || '').toLowerCase().includes(ql) ||
+    (s.sampleName || '').toLowerCase().includes(ql) ||
+    (s.customer_name || '').toLowerCase().includes(ql) ||
+    (s.customer_contact || '').toLowerCase().includes(ql) ||
+    (s.cnic || '').toLowerCase().includes(ql) ||
+    (s.id || '').toLowerCase().includes(ql) ||
+    ((s.selectedElements || []).join(',').toLowerCase().includes(ql))
+  );
+  _renderLookupCards(matches, q, container);
+}
+
 // ── SIDE PANEL: Open Submission Details (read-only) ──────────
-function openRecSubmissionPanel(submissionId) {
+async function openRecSubmissionPanel(submissionId) {
+  if (typeof refreshRecSubmissionDetails === 'function') {
+    try {
+      await refreshRecSubmissionDetails(submissionId);
+    } catch (err) {
+      console.warn('[RECEPTIONIST] Could not refresh submission details:', err.message);
+    }
+  }
   const samples = DB.samples.filter(s => s.submissionId === submissionId);
   if (!samples.length) {
     showToast('Submission not found.', 'error');
@@ -2156,8 +2427,15 @@ function renderLabReports() {
 }
 
 // ── Open Read-only Report Viewer ──────────────────────────────
-function openRecReportViewer(fullSubmissionId, reportType) {
-  const saved = getSavedReport(fullSubmissionId, reportType);
+async function openRecReportViewer(fullSubmissionId, reportType) {
+  let saved = getSavedReport(fullSubmissionId, reportType);
+  if ((!saved || !Array.isArray(saved.data_points)) && typeof fetchSavedReportFull === 'function') {
+    try {
+      saved = await fetchSavedReportFull(fullSubmissionId, reportType);
+    } catch (err) {
+      console.warn('[RECEPTIONIST] Could not load full report:', err.message);
+    }
+  }
   if (!saved) {
     showToast('Report not found.', 'error');
     return;
