@@ -851,6 +851,16 @@ async function openSubmissionPanel(submissionId, opts = {}) {
     const isDone      = isSampleDone(s);
     const canReturn   = !isDone && !isReturned;
     const sampleIdLabel = s.sampleId || s.sampleNumber || s.sampleName || '—';
+    const customerId = String(s.customer_id || '').trim();
+    const customerIdHtml = customerId
+      ? '<div style="margin-top:2px;margin-bottom:8px;">' +
+          '<div class="sample-customer-id" style="display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:2px 8px;border-radius:var(--r-sm);background:var(--clr-bg,#f8fafc);border:1px solid var(--clr-border-2,#cbd5e1);line-height:1.35;">' +
+            '<span style="font-size:0.62rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--txt-muted);white-space:nowrap;">Customer ID</span>' +
+            '<span aria-hidden="true" style="width:1px;height:11px;background:var(--clr-border-2,#cbd5e1);flex-shrink:0;"></span>' +
+            '<span title="' + escAttr(customerId) + '" style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:0.75rem;font-weight:600;color:var(--txt-main,#0f172a);overflow-wrap:anywhere;">' + escAttr(customerId) + '</span>' +
+          '</div>' +
+        '</div>'
+      : '';
     const instUsage   = isCompleted ? getSampleInstrumentUsage(s.id) : null;
     const reopenPerm  = isCompleted ? canUserReopenSample(s.id, engSession) : { allowed: true };
     const isMyInstRun = !!(instUsage && engSession && instUsage.analyst_id === engSession.id);
@@ -893,11 +903,11 @@ async function openSubmissionPanel(submissionId, opts = {}) {
                  'onchange="toggleSampleComplete(\'' + s.id + '\', this.checked)" ' +
                  'style="width:18px;height:18px;cursor:pointer;accent-color:var(--clr-success);" />' +
         '</div>' +
-        '<div style="flex:1;">' +
-          '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:var(--sp-1);gap:8px;flex-wrap:wrap;">' +
-            '<div>' +
-              '<span style="font-weight:600;font-family:monospace;font-size:0.85rem;color:' + (isCompleted ? 'var(--clr-success)' : 'var(--clr-primary)') + ';">' + escHtml(sampleIdLabel) + '</span>' +
-              '<span style="margin-left:var(--sp-2);font-size:0.72rem;color:var(--txt-muted);">' + escHtml(s.sampleType || '—') + '</span>' +
+        '<div style="flex:1;min-width:0;">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:' + (customerId ? 'var(--sp-1)' : '6px') + ';gap:8px;flex-wrap:wrap;">' +
+            '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">' +
+              '<span style="font-weight:700;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:0.86rem;letter-spacing:0.01em;color:' + (isCompleted ? 'var(--clr-success)' : 'var(--clr-primary)') + ';">' + escAttr(sampleIdLabel) + '</span>' +
+              ' <span style="font-size:0.68rem;font-weight:600;color:var(--txt-secondary);background:var(--clr-bg-3,#f1f5f9);border:1px solid var(--clr-border,#e2e8f0);padding:1px 7px;border-radius:var(--r-full,9999px);line-height:1.4;">' + escAttr(s.sampleType || '—') + '</span>' +
             '</div>' +
             '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
               statusCell + instAnalystChip + buildSampleProgressToggle(s) +
@@ -905,6 +915,7 @@ async function openSubmissionPanel(submissionId, opts = {}) {
               reopenBtnHtml +
             '</div>' +
           '</div>' +
+          customerIdHtml +
           elemChipsHtml +
           (isCompleted ? (function() {
             const win = getReopenWindowInfo(s);
