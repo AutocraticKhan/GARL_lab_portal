@@ -815,15 +815,42 @@ async function openSubmissionPanel(submissionId, opts = {}) {
     }
   }
 
-  document.getElementById('panel-sample-number').textContent = 'Submission #' + sub.submissionId + ' (' + sub.sampleCount + ' samples)';
+  // Reset local filter/search only when opening a different submission
+  if (openSubmissionPanel._lastSubId !== submissionId) {
+    openSubmissionPanel._lastSubId = submissionId;
+    openSubmissionPanel._filter = 'all';
+    openSubmissionPanel._search = '';
+  }
+
+  const headerTitleEl = document.getElementById('panel-sample-number');
+  if (headerTitleEl) {
+    headerTitleEl.innerHTML = 'Submission #' + escAttr(sub.submissionId) +
+      ' <span class="sub-header-count">' + sub.sampleCount + ' sample' + (sub.sampleCount === 1 ? '' : 's') + '</span>';
+  }
 
   const statusCounts = {};
   sortedSamples.forEach(s => {
     statusCounts[s.status] = (statusCounts[s.status] || 0) + 1;
   });
-  const statusSummaryStr = Object.entries(statusCounts)
-    .map(([st, cnt]) => st.replace('_', ' ') + ': ' + cnt)
-    .join(' · ');
+  const countReceived  = sortedSamples.filter(s => s.status === 'received').length;
+  const countAssigned  = sortedSamples.filter(s => s.status === 'assigned').length;
+  const countProgress  = sortedSamples.filter(s => s.status === 'in_progress').length;
+  const countCompleted = sortedSamples.filter(s => s.status === 'completed').length;
+  const countReturned  = sortedSamples.filter(isSampleReturned).length;
+  const countArchived  = sortedSamples.filter(isSampleArchived).length;
+  const activeTotal    = sortedSamples.length - countReturned - countArchived;
+  const pctComplete    = activeTotal > 0 ? Math.round((countCompleted / activeTotal) * 100) : (sortedSamples.length > 0 && countCompleted > 0 ? 100 : 0);
+
+  const statPill = (color, label, val) =>
+    '<span class="sub-stat"><span class="sub-dot" style="background:' + color + ';"></span>' + label + ' <b>' + val + '</b></span>';
+  const statsRowHtml =
+    statPill('#64748b', 'Total', sortedSamples.length) +
+    statPill('#0284c7', 'Received', countReceived) +
+    (countAssigned > 0 ? statPill('#6366f1', 'Assigned', countAssigned) : '') +
+    statPill('#d97706', 'In Progress', countProgress) +
+    statPill('#059669', 'Completed', countCompleted) +
+    statPill('#dc2626', 'Returned', countReturned) +
+    (countArchived > 0 ? statPill('#475569', 'Archived', countArchived) : '');
 
   const allDone = sortedSamples.length > 0 && sortedSamples.every(isSampleDone);
   const actionableSamples = sortedSamples.filter(isSampleActionable);
@@ -833,18 +860,6 @@ async function openSubmissionPanel(submissionId, opts = {}) {
     const elements = s.selectedElements || [];
     const testForSample = s.test_id ? getTest(s.test_id) : null;
     const requiresElems = testForSample ? testForSample.requires_elements !== false : true;
-    // Analyte chips — compact inline symbol badges (e.g. Cu, Au, Mo); unit shown once in section header
-    const elemChipsHtml =
-      '<div style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0;">' +
-        '<span style="font-size:0.62rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--txt-muted);white-space:nowrap;">Analytes</span> ' +
-        (elements.length > 0
-          ? elements.map(el =>
-              '<span class="font-mono-code" style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:0.69rem;font-weight:700;padding:1px 6px;border-radius:4px;background:#fff;border:1px solid #cbd5e1;color:#0f172a;line-height:1.35;">' +
-              escAttr(normalizeElementSymbol(el)) + '</span>'
-            ).join(' ')
-          : '<span style="font-size:0.7rem;color:var(--txt-muted);">' +
-            (requiresElems ? '—' : 'No elements required') + '</span>') +
-      '</div>';
     const isCompleted = s.status === 'completed';
     const isArchived  = isSampleArchived(s);
     const isReturned  = isSampleReturned(s);
@@ -852,70 +867,100 @@ async function openSubmissionPanel(submissionId, opts = {}) {
     const canReturn   = !isDone && !isReturned;
     const sampleIdLabel = s.sampleId || s.sampleNumber || s.sampleName || '—';
     const customerId = String(s.customer_id || '').trim();
+    const filterKey = isArchived ? 'archived'
+                    : isReturned ? 'returned'
+                    : isCompleted ? 'completed'
+                    : s.status === 'in_progress' ? 'in_progress'
+                    : s.status === 'assigned' ? 'assigned'
+                    : 'received';
+    const cardStateCls = isArchived ? ' is-archived'
+                       : isReturned ? ' is-returned'
+                       : isCompleted ? ' is-completed'
+                       : '';
+    const searchBlob = (sampleIdLabel + ' ' + customerId).toLowerCase();
+
+    // Analyte chips — warm amber pills matching the submission card design
+    const elemChipsHtml =
+      '<span class="sub-card-meta-item">' +
+        '<span class="sub-card-k">Analytes</span> ' +
+        (elements.length > 0
+          ? elements.map(el =>
+              '<span class="sub-card-analyte">' + escAttr(normalizeElementSymbol(el)) + '</span>'
+            ).join(' ')
+          : '<span style="font-size:0.72rem;color:var(--sub-muted);">' +
+            (requiresElems ? '—' : 'No elements required') + '</span>') +
+      '</span>';
+
     const customerIdHtml = customerId
-      ? '<span class="sample-customer-id" style="display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:1px 6px;border-radius:4px;background:#f8fafc;border:1px solid #cbd5e1;line-height:1.35;">' +
-          '<span style="font-size:0.6rem;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:var(--txt-muted);white-space:nowrap;">Customer ID</span> ' +
-          '<span aria-hidden="true" style="width:1px;height:10px;background:#cbd5e1;flex-shrink:0;"></span>' +
-          '<span title="' + escAttr(customerId) + '" style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:0.71rem;font-weight:600;color:#0f172a;overflow-wrap:anywhere;">' + escAttr(customerId) + '</span>' +
+      ? '<span class="sub-card-meta-item sample-customer-id">' +
+          '<span class="sub-card-k">Customer ID</span> ' +
+          '<span class="sub-card-code" title="' + escAttr(customerId) + '">' + escAttr(customerId) + '</span>' +
         '</span>'
       : '';
+
     const instUsage   = isCompleted ? getSampleInstrumentUsage(s.id) : null;
     const reopenPerm  = isCompleted ? canUserReopenSample(s.id, engSession) : { allowed: true };
     const isMyInstRun = !!(instUsage && engSession && instUsage.analyst_id === engSession.id);
+    const activeAnalyst = s.status === 'in_progress' ? getSampleAnalyst(s.id) : null;
+    const isMyActiveClaim = !!(activeAnalyst && engSession && activeAnalyst.analyst_id === engSession.id);
+    const progressAnalystChip = (s.status === 'in_progress' && activeAnalyst && activeAnalyst.status === 'in_progress')
+      ? '<span class="sub-card-claim-chip" title="' + escAttr(
+          'Toggled In Progress by ' + activeAnalyst.analyst_name +
+          (activeAnalyst.toggled_at ? ' · toggled In Progress on ' + formatDateTime(activeAnalyst.toggled_at) : '') +
+          ' — ' + (isMyActiveClaim ? 'only you can reverse this sample.' : 'only they can reverse this sample.')
+        ) + '">🔬 ' + escAttr(activeAnalyst.analyst_name) + (isMyActiveClaim ? ' (you)' : '') + '</span>'
+      : '';
     const instAnalystChip = (isCompleted && instUsage && instUsage.analyst_name)
-      ? '<span title="' + escAttr(
+      ? '<span class="sub-card-claim-chip is-done" title="' + escAttr(
           'Marked complete by ' + instUsage.analyst_name +
           (instUsage.completed_at ? ' on ' + formatDateTime(instUsage.completed_at) : '') +
           (instUsage.completed_with_report
             ? ' (with saved report — only ' + (isMyInstRun ? 'you' : instUsage.analyst_name) + ' can reopen)'
             : ' (without saved report — any analyst can reopen)')
-        ) + '" style="font-size:0.7rem;color:#0f766e;font-weight:700;white-space:nowrap;cursor:help;">' +
-        '⚙️ ' + escHtml(instUsage.analyst_name) + (isMyInstRun ? ' (you)' : '') + '</span>'
+        ) + '">⚙️ ' + escAttr(instUsage.analyst_name) + (isMyInstRun ? ' (you)' : '') + '</span>'
       : '';
-
-    const rowBg = isArchived ? 'rgba(100,116,139,0.08)'
-                : isReturned ? 'rgba(245,158,11,0.08)'
-                : isCompleted ? 'rgba(16,185,129,0.05)'
-                : 'var(--clr-surface)';
+    const claimSlotHtml = '<div class="sub-card-claim">' + (progressAnalystChip || instAnalystChip) + '</div>';
 
     const statusCell = isArchived
-      ? '<span style="font-size:0.72rem;color:var(--txt-secondary);font-weight:600;">🗄️ Archived</span>'
+      ? '<span class="sub-pill sub-pill-archived">Archived</span>'
       : isReturned
-        ? '<span style="font-size:0.72rem;color:#b45309;font-weight:600;">↩ Awaiting reception</span>'
+        ? '<span class="sub-pill sub-pill-returned">Awaiting reception</span>'
         : isCompleted
-          ? '<span style="font-size:0.72rem;color:var(--clr-success);font-weight:600;">✓ Complete</span>'
-          : statusBadge(s.status);
+          ? '<span class="sub-pill sub-pill-completed">Completed</span>'
+          : s.status === 'in_progress'
+            ? '<span class="sub-pill sub-pill-progress">In Progress</span>'
+            : s.status === 'assigned'
+              ? '<span class="sub-pill sub-pill-assigned">Assigned</span>'
+              : '<span class="sub-pill sub-pill-received">Received</span>';
 
     const reopenBtnHtml = isCompleted
       ? (reopenPerm.allowed
-          ? '<button class="btn btn-ghost btn-sm" title="Reopen this sample back to pending (free within ' + REOPEN_FREE_WINDOW_DAYS + ' days of completion)" onclick="openReopenModal(\'' + s.id + '\')" style="color:var(--clr-primary);padding:2px 8px;font-size:0.71rem;line-height:1.35;">↺ Reopen</button>'
-          : '<button class="btn btn-ghost btn-sm" disabled title="' + escAttr('Completed with saved report by ' + reopenPerm.ownerName + ' — only they can reopen this sample.') + '" style="color:var(--txt-muted);opacity:0.5;cursor:not-allowed;padding:2px 8px;font-size:0.71rem;line-height:1.35;">🔒 Reopen</button>')
+          ? '<button class="sub-card-reopen-btn" title="Reopen this sample back to pending (free within ' + REOPEN_FREE_WINDOW_DAYS + ' days of completion)" onclick="openReopenModal(\'' + s.id + '\')">↺ Reopen</button>'
+          : '<button class="sub-card-reopen-btn" disabled title="' + escAttr('Completed with saved report by ' + reopenPerm.ownerName + ' — only they can reopen this sample.') + '">🔒 Reopen</button>')
       : '';
 
-    const noteStyleBase = 'margin-top:5px;font-size:0.68rem;line-height:1.35;border-radius:var(--r-sm);padding:3px 7px;';
-
-    return '<div class="submission-sample-row" data-sample-id="' + s.id + '" style="display:flex;flex-direction:column;border:1px solid var(--clr-border);border-radius:var(--r-md);padding:8px 10px;background:' + rowBg + ';min-width:0;">' +
-      '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;">' +
-        '<div style="display:flex;align-items:center;gap:7px;min-width:0;">' +
-          '<input type="checkbox" class="sample-complete-chk" data-sample-id="' + s.id + '" ' +
-                 (isCompleted ? 'checked' : '') + ' ' +
-                 (isDone || isReturned ? 'disabled title="This sample is no longer being analysed here"' : '') + ' ' +
-                 'onchange="toggleSampleComplete(\'' + s.id + '\', this.checked)" ' +
-                 'style="width:16px;height:16px;cursor:pointer;accent-color:var(--clr-success);flex-shrink:0;margin:0;" />' +
-          '<span style="font-weight:700;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:0.81rem;letter-spacing:0.01em;color:' + (isCompleted ? 'var(--clr-success)' : 'var(--clr-primary)') + ';overflow-wrap:anywhere;">' + escAttr(sampleIdLabel) + '</span>' +
-        '</div>' +
-        ' <span style="font-size:0.66rem;font-weight:600;color:var(--txt-secondary);background:var(--clr-bg-3,#f1f5f9);border:1px solid var(--clr-border,#e2e8f0);padding:1px 7px;border-radius:var(--r-full,9999px);line-height:1.35;white-space:nowrap;flex-shrink:0;">' + escAttr(s.sampleType || '—') + '</span>' +
+    return '<article class="submission-sample-row' + cardStateCls + '" data-sample-id="' + s.id + '" data-status="' + filterKey + '" data-search="' + escAttr(searchBlob) + '">' +
+      '<div class="sub-card-top">' +
+        '<input type="checkbox" class="sample-complete-chk" data-sample-id="' + s.id + '" ' +
+               (isCompleted ? 'checked' : '') + ' ' +
+               (isDone || isReturned ? 'disabled title="This sample is no longer being analysed here"' : '') + ' ' +
+               'onchange="toggleSampleComplete(\'' + s.id + '\', this.checked)" ' +
+               'aria-label="Mark ' + escAttr(sampleIdLabel) + ' complete" />' +
+        '<span class="sub-card-sid" title="' + escAttr(sampleIdLabel) + '">' + escAttr(sampleIdLabel) + '</span>' +
+        ' <span class="sub-card-tag">' + escAttr(s.sampleType || '—') + '</span>' +
       '</div>' +
-      '<div style="display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap;margin-top:5px;padding-left:23px;min-width:0;">' +
+      '<div class="sub-card-meta">' +
         customerIdHtml +
         elemChipsHtml +
       '</div>' +
-      '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:6px;border-top:1px solid rgba(148,163,184,0.2);">' +
-        '<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0;">' +
-          statusCell + buildSampleProgressToggle(s) + instAnalystChip +
+      claimSlotHtml +
+      '<div class="sub-card-bottom">' +
+        '<div class="sub-card-status">' +
+          statusCell +
         '</div>' +
-        '<div style="display:flex;align-items:center;gap:4px;margin-left:auto;">' +
-          (canReturn ? '<button class="btn btn-ghost btn-sm" title="Send this sample back to reception" onclick="openReturnModal(\'' + sub.submissionId + '\', \'' + s.id + '\')" style="color:#b45309;padding:2px 8px;font-size:0.71rem;line-height:1.35;">↩ Return</button>' : '') +
+        '<div class="sub-card-actions">' +
+          buildSampleProgressToggle(s, { showNameChip: false }) +
+          (canReturn ? '<button class="sub-card-return-btn" title="Send this sample back to reception" onclick="openReturnModal(\'' + sub.submissionId + '\', \'' + s.id + '\')">↩ Return</button>' : '') +
           reopenBtnHtml +
         '</div>' +
       '</div>' +
@@ -925,61 +970,62 @@ async function openSubmissionPanel(submissionId, opts = {}) {
           ? ' by <strong>' + escHtml(instUsage.analyst_name) + '</strong>' +
             (instUsage.completed_with_report ? ' (report saved · locked to completer)' : ' (no saved report · reopenable by any analyst)')
           : '';
-        const style = win.withinWindow
-          ? noteStyleBase + 'color:#047857;background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.25);'
-          : noteStyleBase + 'color:#b45309;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.25);';
+        const cls = win.withinWindow ? 'sub-card-note ok' : 'sub-card-note warn';
         const winTxt = win.withinWindow
-          ? '<strong>Completed:</strong> ' + formatDateTime(s.completed_at) + completedByPart + ' · free reopen available until ' + formatDateTime(win.deadline.toISOString())
-          : '<strong>Completed:</strong> ' + formatDateTime(s.completed_at) + completedByPart + ' · ' + REOPEN_FREE_WINDOW_DAYS + '-day window passed — reopening now requires a reason';
-        return '<div style="' + style + '">↺ ' + winTxt + '</div>';
+          ? '<strong>Completed:</strong> ' + formatDateTime(s.completed_at) + completedByPart + ' · free reopen until ' + formatDateTime(win.deadline.toISOString())
+          : '<strong>Completed:</strong> ' + formatDateTime(s.completed_at) + completedByPart + ' · ' + REOPEN_FREE_WINDOW_DAYS + '-day window passed';
+        return '<div class="' + cls + '">↺ ' + winTxt + '</div>';
       })() : '') +
       (function() {
         const lastReanalyse = getEventsForSample(s.id).filter(e => e.type === 'reanalyse').pop();
         if (!lastReanalyse) return '';
-        return '<div style="' + noteStyleBase + 'color:#4338ca;background:rgba(99,102,241,0.08);border:1px solid rgba(99,102,241,0.25);">' +
+        return '<div class="sub-card-note indigo">' +
           '<strong>Reanalyse:</strong> ' + escHtml(lastReanalyse.note || 'No reason given') +
           (lastReanalyse.timestamp ? ' · ' + formatDateTime(lastReanalyse.timestamp) : '') +
         '</div>';
       })() +
-      (isReturned ? '<div style="' + noteStyleBase + 'color:#b45309;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.25);">' +
+      (isReturned ? '<div class="sub-card-note warn">' +
         '<strong>Returned:</strong> ' + escHtml(formatReasonWithNote(s.return_reason) || 'No reason given') +
         (s.returned_by ? ' · by ' + escHtml(s.returned_by) : '') +
         (s.returned_at ? ' · ' + formatDateTime(s.returned_at) : '') +
         ((Number(s.return_count) || 0) > 1 ? ' · returned ' + s.return_count + '×' : '') +
       '</div>' : '') +
-      (isArchived ? '<div style="' + noteStyleBase + 'color:var(--txt-secondary);background:rgba(100,116,139,0.1);border:1px solid rgba(100,116,139,0.25);">' +
+      (isArchived ? '<div class="sub-card-note muted">' +
         '<strong>Archived:</strong> ' + escHtml(formatReasonWithNote(s.archive_reason) || 'No reason given') +
         (s.archived_by ? ' · by ' + escHtml(s.archived_by) : '') +
         (s.archived_at ? ' · ' + formatDateTime(s.archived_at) : '') +
       '</div>' : '') +
-    '</div>';
+    '</article>';
   }).join('');
 
+  const curFilter = openSubmissionPanel._filter || 'all';
+  const curSearch = openSubmissionPanel._search || '';
+  const tabBtn = (key, label) =>
+    '<button type="button" class="sub-tab' + (curFilter === key ? ' active' : '') + '" data-sub-filter="' + key + '" onclick="setSubmissionSampleFilter(\'' + key + '\')">' + label + '</button>';
+
   document.getElementById('panel-body').innerHTML =
-    '<div style="margin-bottom:var(--sp-5);">' +
-      '<div style="display:flex;align-items:center;gap:var(--sp-3);margin-bottom:var(--sp-4);flex-wrap:wrap;">' +
-        statusBadge(sub.statusSummary) +
-        '<span style="font-size:0.78rem;color:var(--txt-muted);">' + statusSummaryStr + '</span>' +
-        '<button class="btn btn-sm btn-ghost" onclick="toggleAllSamplesProgress(\'' + sub.submissionId + '\')" style="margin-left:auto;">Toggle All Received/In Progress</button>' +
-        (allDone ? '<span style="font-size:0.72rem;background:rgba(16,185,129,0.1);color:#059669;padding:2px 10px;border-radius:12px;font-weight:600;">All Complete ✓</span>' : '') +
-        (sub.hasReturned ? '<span style="font-size:0.72rem;background:rgba(245,158,11,0.12);color:#b45309;padding:2px 10px;border-radius:12px;font-weight:600;">↩ ' + sub.returnedCount + ' with reception</span>' : '') +
-        (sub.hasArchived ? '<span style="font-size:0.72rem;background:rgba(100,116,139,0.12);color:#475569;padding:2px 10px;border-radius:12px;font-weight:600;">🗄️ ' + sub.archivedCount + ' archived</span>' : '') +
+    '<div>' +
+      '<div class="sub-summary-top">' +
+        '<div class="sub-stat-row">' +
+          statsRowHtml +
+          (allDone ? '<span class="sub-pill sub-pill-completed">All Complete</span>' : '') +
+        '</div>' +
+        '<button class="sub-btn-outline" onclick="toggleAllSamplesProgress(\'' + sub.submissionId + '\')">Toggle All Received / In Progress</button>' +
       '</div>' +
 
       (function() {
         const chip = function(txt) {
           const safe = escAttr(txt);
-          return '<span title="' + safe + '" style="font-size:0.68rem;font-weight:700;padding:3px 9px;border-radius:999px;background:#fff;border:1px solid #cbd5e1;color:#0f172a;white-space:nowrap;max-width:200px;overflow:hidden;text-overflow:ellipsis;">' + safe + '</span>';
+          return '<span class="sub-chip" title="' + safe + '">' + safe + '</span>';
         };
         const kv = function(label, valHtml, opts) {
           opts = opts || {};
           const titleAttr = opts.wrap ? '' : ' title="' + escAttr(opts.title || '') + '"';
-          const valStyle = opts.wrap
-            ? 'white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;line-height:1.45;'
-            : 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
-          return '<div style="min-width:0;' + (opts.full ? 'grid-column:1/-1;' : '') + '"' + titleAttr + '>' +
-            '<div style="font-size:0.62rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--txt-muted);">' + label + '</div>' +
-            '<div style="font-size:0.8rem;font-weight:600;color:var(--txt-main);' + valStyle + '">' + valHtml + '</div>' +
+          const cls = 'sub-field' + (opts.full ? ' full' : (opts.wide ? ' wide' : ''));
+          const valCls = 'sub-field-val' + (opts.wrap ? ' wrap' : '') + (opts.mono ? ' mono' : '');
+          return '<div class="' + cls + '"' + titleAttr + '>' +
+            '<div class="sub-field-lbl">' + label + '</div>' +
+            '<div class="' + valCls + '">' + valHtml + '</div>' +
           '</div>';
         };
         const headChips =
@@ -988,56 +1034,55 @@ async function openSubmissionPanel(submissionId, opts = {}) {
           chip((test?.test_name || sub.test_name || '—') + (test && test.test_code ? ' ' + test.test_code : '')) +
           chip('Collected ' + formatDate(sub.created_at));
         const kvItems =
-          kv('Sample ID Range', '<span style="font-family:monospace;font-size:0.78rem;">' + escAttr(sampleRange) + '</span>', { full: true, title: sampleRange }) +
+          kv('Sample ID Range', escAttr(sampleRange), { wide: true, mono: true, title: sampleRange }) +
           kv('Client Name', escAttr(sub.customer_name || '—'), { title: sub.customer_name || '' }) +
           kv('Client Contact', escAttr(firstSample?.customer_contact || '—'), { title: firstSample?.customer_contact || '' }) +
           kv('CNIC', escAttr(firstSample?.cnic || '—'), { title: firstSample?.cnic || '' }) +
           kv('Sample Location', escAttr(firstSample?.sample_location || '—'), { title: firstSample?.sample_location || '' }) +
-          kv('Address', escAttr(addrInfo.address || '—'), { full: true, title: addrInfo.address || '' }) +
-          kv('Note', escAttr(addrInfo.note || '—'), { full: true, wrap: true });
-        return '<div style="margin-bottom:var(--sp-3);padding:var(--sp-3) var(--sp-4);background:linear-gradient(135deg,#f8fafc,#eef2ff);border-radius:var(--r-lg);border:1px solid var(--clr-border);">' +
-          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-bottom:8px;margin-bottom:8px;border-bottom:1px dashed #cbd5e1;">' +
-            '<div style="display:flex;align-items:baseline;gap:8px;min-width:0;">' +
-              '<span style="font-size:0.62rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--txt-muted);">Submission ID</span>' +
-              '<span class="font-mono-code" style="font-size:1rem;font-weight:800;color:var(--clr-primary);">#' + escAttr(sub.submissionId) + '</span>' +
+          kv('Address', escAttr(addrInfo.address || '—'), { wide: true, title: addrInfo.address || '' }) +
+          kv('Note', escAttr(addrInfo.note || '—'), { full: !addrInfo.note ? false : true, wrap: true });
+        return '<section class="sub-info-card">' +
+          '<div class="sub-info-head">' +
+            '<div>' +
+              '<div class="sub-id-lbl">Submission ID</div>' +
+              '<div class="sub-id-num">#' + escAttr(sub.submissionId) + '</div>' +
             '</div>' +
-            '<div style="display:flex;gap:5px;flex-wrap:wrap;">' + headChips + '</div>' +
+            '<div class="sub-chips">' + headChips + '</div>' +
           '</div>' +
-          '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:6px 14px;">' + kvItems + '</div>' +
-        '</div>';
+          '<div class="sub-grid-info">' + kvItems + '</div>' +
+        '</section>';
       })() +
 
       (test && test.requires_elements !== false ?
       (function() {
-        // Check which report types are already saved for this submission
         var fullSubId = getFullSubmissionId(sub);
         var savedReports = getSavedReportsForSubmission(fullSubId);
         var pnacSaved = savedReports.some(function(r) { return r.report_type === 'pnac'; });
         var qscertSaved = savedReports.some(function(r) { return r.report_type === 'qscert'; });
-        var tickStyle = 'color:#059669;font-weight:700;font-size:0.72rem;margin-left:auto;background:rgba(16,185,129,0.1);padding:2px 6px;border-radius:8px;';
-        return '<div style="margin-bottom:var(--sp-4);display:flex;gap:10px;">' +
-          '<button onclick="openSpectroscopyForm(\'' + sub.submissionId + '\')" class="btn btn-primary" style="display:flex;align-items:center;gap:6px;width:48%;justify-content:center;padding:10px 6px;background:linear-gradient(135deg,#6366f1,#4f46e5);border:none;color:#fff;font-weight:600;border-radius:var(--r-md);cursor:pointer;font-size:0.78rem;">' +
+        var tickStyle = 'color:#059669;font-weight:700;font-size:0.72rem;margin-left:auto;background:rgba(16,185,129,0.1);padding:2px 7px;border-radius:8px;';
+        return '<div class="sub-actions-row">' +
+          '<button onclick="openSpectroscopyForm(\'' + sub.submissionId + '\')" class="sub-action-btn spectro">' +
             '<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" style="width:16px;height:16px;flex-shrink:0;">' +
               '<path stroke-linecap="round" stroke-linejoin="round" d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15" />' +
             '</svg>' +
-            '📋 Spectroscopy' +
+            'Spectroscopy' +
           '</button>' +
-          '<div style="position:relative;width:48%;">' +
-            '<button onclick="toggleReportDropdown(\'' + sub.submissionId + '\')" class="btn btn-primary" style="display:flex;align-items:center;gap:6px;width:100%;justify-content:center;padding:10px 6px;background:linear-gradient(135deg,#059669,#047857);border:none;color:#fff;font-weight:600;border-radius:var(--r-md);cursor:pointer;font-size:0.78rem;">' +
+          '<div style="position:relative;">' +
+            '<button onclick="toggleReportDropdown(\'' + sub.submissionId + '\')" class="sub-action-btn report">' +
               '<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" style="width:16px;height:16px;flex-shrink:0;">' +
                 '<path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />' +
               '</svg>' +
-              '📄 Generate Report' +
-              '<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" style="width:12px;height:12px;flex-shrink:0;">' +
+              'Generate Report' +
+              '<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" style="width:13px;height:13px;flex-shrink:0;">' +
                 '<path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" />' +
               '</svg>' +
             '</button>' +
-            '<div id="report-dropdown-' + sub.submissionId + '" style="display:none;position:absolute;top:100%;left:0;right:0;margin-top:4px;background:#fff;border:1px solid var(--clr-border);border-radius:var(--r-md);box-shadow:0 4px 12px rgba(0,0,0,0.15);z-index:1000;overflow:hidden;">' +
-              '<button onclick="openReportForm(\'' + sub.submissionId + '\',\'pnac\')" style="display:flex;align-items:center;gap:8px;width:100%;padding:10px 12px;border:none;background:transparent;cursor:pointer;font-size:0.78rem;color:var(--txt-primary);text-align:left;transition:background 0.15s;" onmouseover="this.style.background=\'#f0fdf4\'" onmouseout="this.style.background=\'transparent\'">' +
+            '<div id="report-dropdown-' + sub.submissionId + '" class="sub-report-menu" style="display:none;">' +
+              '<button onclick="openReportForm(\'' + sub.submissionId + '\',\'pnac\')">' +
                 '<span style="font-size:1rem;">🛡️</span> PNAC Report' +
                 (pnacSaved ? '<span style="' + tickStyle + '">✓ Saved</span>' : '') +
               '</button>' +
-              '<button onclick="openReportForm(\'' + sub.submissionId + '\',\'qscert\')" style="display:flex;align-items:center;gap:8px;width:100%;padding:10px 12px;border:none;background:transparent;cursor:pointer;font-size:0.78rem;color:var(--txt-primary);text-align:left;transition:background 0.15s;border-top:1px solid var(--clr-border);" onmouseover="this.style.background=\'#f0fdf4\'" onmouseout="this.style.background=\'transparent\'">' +
+              '<button onclick="openReportForm(\'' + sub.submissionId + '\',\'qscert\')" style="border-top:1px solid #f1f5f9;">' +
                 '<span style="font-size:1rem;">✅</span> QSCert Report' +
                 (qscertSaved ? '<span style="' + tickStyle + '">✓ Saved</span>' : '') +
               '</button>' +
@@ -1047,15 +1092,37 @@ async function openSubmissionPanel(submissionId, opts = {}) {
       })() : '') +
 
       '<div>' +
-        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:var(--sp-2);">' +
-          '<div style="font-size:0.78rem;font-weight:700;color:var(--txt-secondary);text-transform:uppercase;letter-spacing:0.04em;">Samples in this Submission</div>' +
-          (test && test.requires_elements !== false ? '<span style="font-size:0.68rem;font-weight:600;color:var(--txt-muted);">Analytes in ppm</span>' : '') +
+        '<div class="sub-section-head">' +
+          '<h2>Samples in this Submission' +
+            (test && test.requires_elements !== false ? '<span class="sub-section-unit">Analytes in ppm</span>' : '') +
+          '</h2>' +
+          '<div class="sub-toolbar">' +
+            '<div class="sub-tabs" id="sub-filter-tabs">' +
+              tabBtn('all', 'All') +
+              tabBtn('received', 'Received') +
+              (countAssigned > 0 ? tabBtn('assigned', 'Assigned') : '') +
+              tabBtn('in_progress', 'In Progress') +
+              tabBtn('completed', 'Completed') +
+              tabBtn('returned', 'Returned') +
+              (countArchived > 0 ? tabBtn('archived', 'Archived') : '') +
+            '</div>' +
+            '<input type="search" class="sub-search" id="sub-sample-search" placeholder="Search ID or customer ID" value="' + escAttr(curSearch) + '" oninput="setSubmissionSampleSearch(this.value)" />' +
+          '</div>' +
         '</div>' +
-        '<div id="submission-samples-list" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:8px;align-items:stretch;">' +
+        '<div id="submission-samples-list" class="sub-samples-grid">' +
           sampleRows +
+          '<div class="sub-empty" id="sub-samples-empty" style="display:none;">No samples match your filter.</div>' +
         '</div>' +
       '</div>' +
     '</div>';
+
+  applySubmissionSampleFilter();
+
+  // Update footer progress bar
+  const progBar = document.getElementById('panel-progress-bar');
+  const progText = document.getElementById('panel-progress-text');
+  if (progBar) progBar.style.width = pctComplete + '%';
+  if (progText) progText.textContent = pctComplete + '% complete · ' + countCompleted + ' of ' + activeTotal;
 
   // Show/hide the panel footer actions
   const markAllBtn = document.getElementById('btn-mark-all-complete');
@@ -1079,6 +1146,35 @@ async function openSubmissionPanel(submissionId, opts = {}) {
   }
 
   openPanel('sample-panel-overlay');
+}
+
+function setSubmissionSampleFilter(filterKey) {
+  openSubmissionPanel._filter = filterKey || 'all';
+  document.querySelectorAll('#sub-filter-tabs .sub-tab').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.subFilter === openSubmissionPanel._filter);
+  });
+  applySubmissionSampleFilter();
+}
+
+function setSubmissionSampleSearch(val) {
+  openSubmissionPanel._search = String(val || '');
+  applySubmissionSampleFilter();
+}
+
+function applySubmissionSampleFilter() {
+  const filterKey = openSubmissionPanel._filter || 'all';
+  const query = String(openSubmissionPanel._search || '').trim().toLowerCase();
+  const cards = document.querySelectorAll('#submission-samples-list .submission-sample-row');
+  let shown = 0;
+  cards.forEach(card => {
+    const matchStatus = filterKey === 'all' || card.dataset.status === filterKey;
+    const matchSearch = !query || (card.dataset.search || '').includes(query);
+    const visible = matchStatus && matchSearch;
+    card.style.display = visible ? '' : 'none';
+    if (visible) shown++;
+  });
+  const emptyEl = document.getElementById('sub-samples-empty');
+  if (emptyEl) emptyEl.style.display = shown === 0 ? 'block' : 'none';
 }
 
 let pendingNoReportResolver = null;
@@ -4226,7 +4322,8 @@ function toggleInstrument(instrument) {
 
 document.addEventListener('DOMContentLoaded', initLabEngineer);
 
-function buildSampleProgressToggle(sample) {
+function buildSampleProgressToggle(sample, opts = {}) {
+  const showNameChip = !(opts && opts.showNameChip === false);
   const isProgress = sample.status === 'in_progress';
   const canToggle = sample.status === 'received' || sample.status === 'assigned' || sample.status === 'in_progress';
   if (!canToggle) return '';
@@ -4240,7 +4337,7 @@ function buildSampleProgressToggle(sample) {
   // The chip is ONLY shown for actively in_progress samples; released or
   // assigned samples show no name so any analyst can claim them freely.
   let nameChip = '';
-  if (isProgress && analyst && analyst.status === 'in_progress') {
+  if (showNameChip && isProgress && analyst && analyst.status === 'in_progress') {
     const actionPhrase = analyst.status === 'received' ? 'returned to Received' : 'toggled In Progress';
     const toggledTxt = analyst.toggled_at
       ? ' · ' + actionPhrase + ' on ' + formatDateTime(analyst.toggled_at)
