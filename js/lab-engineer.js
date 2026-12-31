@@ -833,18 +833,18 @@ async function openSubmissionPanel(submissionId, opts = {}) {
     const elements = s.selectedElements || [];
     const testForSample = s.test_id ? getTest(s.test_id) : null;
     const requiresElems = testForSample ? testForSample.requires_elements !== false : true;
-    // Analyte chips — symbol-only badges (e.g. Cu, Au, Mo) instead of "Cu (Copper)"
+    // Analyte chips — compact inline symbol badges (e.g. Cu, Au, Mo); unit shown once in section header
     const elemChipsHtml =
-      '<div style="font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:0.03em;color:var(--txt-muted);">Target Analytes (ppm)</div>' +
-      (elements.length > 0
-        ? '<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px;">' +
-            elements.map(el =>
-              '<span class="font-mono-code" style="font-size:0.72rem;font-weight:700;padding:2px 8px;border-radius:6px;background:#fff;border:1px solid #cbd5e1;color:#0f172a;">' +
+      '<div style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0;">' +
+        '<span style="font-size:0.62rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--txt-muted);white-space:nowrap;">Analytes</span> ' +
+        (elements.length > 0
+          ? elements.map(el =>
+              '<span class="font-mono-code" style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:0.69rem;font-weight:700;padding:1px 6px;border-radius:4px;background:#fff;border:1px solid #cbd5e1;color:#0f172a;line-height:1.35;">' +
               escAttr(normalizeElementSymbol(el)) + '</span>'
-            ).join('') +
-          '</div>'
-        : '<div style="margin-top:4px;font-size:0.75rem;color:var(--txt-muted);">' +
-          (requiresElems ? '—' : 'No elements required') + '</div>');
+            ).join(' ')
+          : '<span style="font-size:0.7rem;color:var(--txt-muted);">' +
+            (requiresElems ? '—' : 'No elements required') + '</span>') +
+      '</div>';
     const isCompleted = s.status === 'completed';
     const isArchived  = isSampleArchived(s);
     const isReturned  = isSampleReturned(s);
@@ -853,13 +853,11 @@ async function openSubmissionPanel(submissionId, opts = {}) {
     const sampleIdLabel = s.sampleId || s.sampleNumber || s.sampleName || '—';
     const customerId = String(s.customer_id || '').trim();
     const customerIdHtml = customerId
-      ? '<div style="margin-top:2px;margin-bottom:8px;">' +
-          '<div class="sample-customer-id" style="display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:2px 8px;border-radius:var(--r-sm);background:var(--clr-bg,#f8fafc);border:1px solid var(--clr-border-2,#cbd5e1);line-height:1.35;">' +
-            '<span style="font-size:0.62rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--txt-muted);white-space:nowrap;">Customer ID</span>' +
-            '<span aria-hidden="true" style="width:1px;height:11px;background:var(--clr-border-2,#cbd5e1);flex-shrink:0;"></span>' +
-            '<span title="' + escAttr(customerId) + '" style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:0.75rem;font-weight:600;color:var(--txt-main,#0f172a);overflow-wrap:anywhere;">' + escAttr(customerId) + '</span>' +
-          '</div>' +
-        '</div>'
+      ? '<span class="sample-customer-id" style="display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:1px 6px;border-radius:4px;background:#f8fafc;border:1px solid #cbd5e1;line-height:1.35;">' +
+          '<span style="font-size:0.6rem;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:var(--txt-muted);white-space:nowrap;">Customer ID</span> ' +
+          '<span aria-hidden="true" style="width:1px;height:10px;background:#cbd5e1;flex-shrink:0;"></span>' +
+          '<span title="' + escAttr(customerId) + '" style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:0.71rem;font-weight:600;color:#0f172a;overflow-wrap:anywhere;">' + escAttr(customerId) + '</span>' +
+        '</span>'
       : '';
     const instUsage   = isCompleted ? getSampleInstrumentUsage(s.id) : null;
     const reopenPerm  = isCompleted ? canUserReopenSample(s.id, engSession) : { allowed: true };
@@ -890,68 +888,70 @@ async function openSubmissionPanel(submissionId, opts = {}) {
 
     const reopenBtnHtml = isCompleted
       ? (reopenPerm.allowed
-          ? '<button class="btn btn-ghost btn-sm" title="Reopen this sample back to pending (free within ' + REOPEN_FREE_WINDOW_DAYS + ' days of completion)" onclick="openReopenModal(\'' + s.id + '\')" style="color:var(--clr-primary);">↺ Reopen</button>'
-          : '<button class="btn btn-ghost btn-sm" disabled title="' + escAttr('Completed with saved report by ' + reopenPerm.ownerName + ' — only they can reopen this sample.') + '" style="color:var(--txt-muted);opacity:0.5;cursor:not-allowed;">🔒 Reopen</button>')
+          ? '<button class="btn btn-ghost btn-sm" title="Reopen this sample back to pending (free within ' + REOPEN_FREE_WINDOW_DAYS + ' days of completion)" onclick="openReopenModal(\'' + s.id + '\')" style="color:var(--clr-primary);padding:2px 8px;font-size:0.71rem;line-height:1.35;">↺ Reopen</button>'
+          : '<button class="btn btn-ghost btn-sm" disabled title="' + escAttr('Completed with saved report by ' + reopenPerm.ownerName + ' — only they can reopen this sample.') + '" style="color:var(--txt-muted);opacity:0.5;cursor:not-allowed;padding:2px 8px;font-size:0.71rem;line-height:1.35;">🔒 Reopen</button>')
       : '';
 
-    return '<div class="submission-sample-row" data-sample-id="' + s.id + '" style="border:1px solid var(--clr-border);border-radius:var(--r-md);padding:var(--sp-3);margin-bottom:var(--sp-2);background:' + rowBg + ';">' +
-      '<div style="display:flex;align-items:flex-start;gap:var(--sp-3);">' +
-        '<div style="padding-top:2px;">' +
+    const noteStyleBase = 'margin-top:5px;font-size:0.68rem;line-height:1.35;border-radius:var(--r-sm);padding:3px 7px;';
+
+    return '<div class="submission-sample-row" data-sample-id="' + s.id + '" style="display:flex;flex-direction:column;border:1px solid var(--clr-border);border-radius:var(--r-md);padding:8px 10px;background:' + rowBg + ';min-width:0;">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;">' +
+        '<div style="display:flex;align-items:center;gap:7px;min-width:0;">' +
           '<input type="checkbox" class="sample-complete-chk" data-sample-id="' + s.id + '" ' +
                  (isCompleted ? 'checked' : '') + ' ' +
                  (isDone || isReturned ? 'disabled title="This sample is no longer being analysed here"' : '') + ' ' +
                  'onchange="toggleSampleComplete(\'' + s.id + '\', this.checked)" ' +
-                 'style="width:18px;height:18px;cursor:pointer;accent-color:var(--clr-success);" />' +
+                 'style="width:16px;height:16px;cursor:pointer;accent-color:var(--clr-success);flex-shrink:0;margin:0;" />' +
+          '<span style="font-weight:700;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:0.81rem;letter-spacing:0.01em;color:' + (isCompleted ? 'var(--clr-success)' : 'var(--clr-primary)') + ';overflow-wrap:anywhere;">' + escAttr(sampleIdLabel) + '</span>' +
         '</div>' +
-        '<div style="flex:1;min-width:0;">' +
-          '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:' + (customerId ? 'var(--sp-1)' : '6px') + ';gap:8px;flex-wrap:wrap;">' +
-            '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">' +
-              '<span style="font-weight:700;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:0.86rem;letter-spacing:0.01em;color:' + (isCompleted ? 'var(--clr-success)' : 'var(--clr-primary)') + ';">' + escAttr(sampleIdLabel) + '</span>' +
-              ' <span style="font-size:0.68rem;font-weight:600;color:var(--txt-secondary);background:var(--clr-bg-3,#f1f5f9);border:1px solid var(--clr-border,#e2e8f0);padding:1px 7px;border-radius:var(--r-full,9999px);line-height:1.4;">' + escAttr(s.sampleType || '—') + '</span>' +
-            '</div>' +
-            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
-              statusCell + instAnalystChip + buildSampleProgressToggle(s) +
-              (canReturn ? '<button class="btn btn-ghost btn-sm" title="Send this sample back to reception" onclick="openReturnModal(\'' + sub.submissionId + '\', \'' + s.id + '\')" style="color:#b45309;">↩ Return</button>' : '') +
-              reopenBtnHtml +
-            '</div>' +
-          '</div>' +
-          customerIdHtml +
-          elemChipsHtml +
-          (isCompleted ? (function() {
-            const win = getReopenWindowInfo(s);
-            const completedByPart = instUsage && instUsage.analyst_name
-              ? ' by <strong>' + escHtml(instUsage.analyst_name) + '</strong>' +
-                (instUsage.completed_with_report ? ' (report saved · locked to completer)' : ' (no saved report · reopenable by any analyst)')
-              : '';
-            const style = win.withinWindow
-              ? 'margin-top:6px;font-size:0.75rem;color:#047857;background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.25);border-radius:var(--r-sm);padding:4px 8px;'
-              : 'margin-top:6px;font-size:0.75rem;color:#b45309;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.25);border-radius:var(--r-sm);padding:4px 8px;';
-            const winTxt = win.withinWindow
-              ? '<strong>Completed:</strong> ' + formatDateTime(s.completed_at) + completedByPart + ' · free reopen available until ' + formatDateTime(win.deadline.toISOString())
-              : '<strong>Completed:</strong> ' + formatDateTime(s.completed_at) + completedByPart + ' · ' + REOPEN_FREE_WINDOW_DAYS + '-day window passed — reopening now requires a reason';
-            return '<div style="' + style + '">↺ ' + winTxt + '</div>';
-          })() : '') +
-          (function() {
-            const lastReanalyse = getEventsForSample(s.id).filter(e => e.type === 'reanalyse').pop();
-            if (!lastReanalyse) return '';
-            return '<div style="margin-top:6px;font-size:0.75rem;color:#4338ca;background:rgba(99,102,241,0.08);border:1px solid rgba(99,102,241,0.25);border-radius:var(--r-sm);padding:4px 8px;">' +
-              '<strong>Reanalyse:</strong> ' + escHtml(lastReanalyse.note || 'No reason given') +
-              (lastReanalyse.timestamp ? ' · ' + formatDateTime(lastReanalyse.timestamp) : '') +
-            '</div>';
-          })() +
-          (isReturned ? '<div style="margin-top:6px;font-size:0.75rem;color:#b45309;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.25);border-radius:var(--r-sm);padding:4px 8px;">' +
-            '<strong>Returned:</strong> ' + escHtml(formatReasonWithNote(s.return_reason) || 'No reason given') +
-            (s.returned_by ? ' · by ' + escHtml(s.returned_by) : '') +
-            (s.returned_at ? ' · ' + formatDateTime(s.returned_at) : '') +
-            ((Number(s.return_count) || 0) > 1 ? ' · returned ' + s.return_count + '×' : '') +
-          '</div>' : '') +
-          (isArchived ? '<div style="margin-top:6px;font-size:0.75rem;color:var(--txt-secondary);background:rgba(100,116,139,0.1);border:1px solid rgba(100,116,139,0.25);border-radius:var(--r-sm);padding:4px 8px;">' +
-            '<strong>Archived:</strong> ' + escHtml(formatReasonWithNote(s.archive_reason) || 'No reason given') +
-            (s.archived_by ? ' · by ' + escHtml(s.archived_by) : '') +
-            (s.archived_at ? ' · ' + formatDateTime(s.archived_at) : '') +
-          '</div>' : '') +
+        ' <span style="font-size:0.66rem;font-weight:600;color:var(--txt-secondary);background:var(--clr-bg-3,#f1f5f9);border:1px solid var(--clr-border,#e2e8f0);padding:1px 7px;border-radius:var(--r-full,9999px);line-height:1.35;white-space:nowrap;flex-shrink:0;">' + escAttr(s.sampleType || '—') + '</span>' +
+      '</div>' +
+      '<div style="display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap;margin-top:5px;padding-left:23px;min-width:0;">' +
+        customerIdHtml +
+        elemChipsHtml +
+      '</div>' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:6px;border-top:1px solid rgba(148,163,184,0.2);">' +
+        '<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0;">' +
+          statusCell + buildSampleProgressToggle(s) + instAnalystChip +
+        '</div>' +
+        '<div style="display:flex;align-items:center;gap:4px;margin-left:auto;">' +
+          (canReturn ? '<button class="btn btn-ghost btn-sm" title="Send this sample back to reception" onclick="openReturnModal(\'' + sub.submissionId + '\', \'' + s.id + '\')" style="color:#b45309;padding:2px 8px;font-size:0.71rem;line-height:1.35;">↩ Return</button>' : '') +
+          reopenBtnHtml +
         '</div>' +
       '</div>' +
+      (isCompleted ? (function() {
+        const win = getReopenWindowInfo(s);
+        const completedByPart = instUsage && instUsage.analyst_name
+          ? ' by <strong>' + escHtml(instUsage.analyst_name) + '</strong>' +
+            (instUsage.completed_with_report ? ' (report saved · locked to completer)' : ' (no saved report · reopenable by any analyst)')
+          : '';
+        const style = win.withinWindow
+          ? noteStyleBase + 'color:#047857;background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.25);'
+          : noteStyleBase + 'color:#b45309;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.25);';
+        const winTxt = win.withinWindow
+          ? '<strong>Completed:</strong> ' + formatDateTime(s.completed_at) + completedByPart + ' · free reopen available until ' + formatDateTime(win.deadline.toISOString())
+          : '<strong>Completed:</strong> ' + formatDateTime(s.completed_at) + completedByPart + ' · ' + REOPEN_FREE_WINDOW_DAYS + '-day window passed — reopening now requires a reason';
+        return '<div style="' + style + '">↺ ' + winTxt + '</div>';
+      })() : '') +
+      (function() {
+        const lastReanalyse = getEventsForSample(s.id).filter(e => e.type === 'reanalyse').pop();
+        if (!lastReanalyse) return '';
+        return '<div style="' + noteStyleBase + 'color:#4338ca;background:rgba(99,102,241,0.08);border:1px solid rgba(99,102,241,0.25);">' +
+          '<strong>Reanalyse:</strong> ' + escHtml(lastReanalyse.note || 'No reason given') +
+          (lastReanalyse.timestamp ? ' · ' + formatDateTime(lastReanalyse.timestamp) : '') +
+        '</div>';
+      })() +
+      (isReturned ? '<div style="' + noteStyleBase + 'color:#b45309;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.25);">' +
+        '<strong>Returned:</strong> ' + escHtml(formatReasonWithNote(s.return_reason) || 'No reason given') +
+        (s.returned_by ? ' · by ' + escHtml(s.returned_by) : '') +
+        (s.returned_at ? ' · ' + formatDateTime(s.returned_at) : '') +
+        ((Number(s.return_count) || 0) > 1 ? ' · returned ' + s.return_count + '×' : '') +
+      '</div>' : '') +
+      (isArchived ? '<div style="' + noteStyleBase + 'color:var(--txt-secondary);background:rgba(100,116,139,0.1);border:1px solid rgba(100,116,139,0.25);">' +
+        '<strong>Archived:</strong> ' + escHtml(formatReasonWithNote(s.archive_reason) || 'No reason given') +
+        (s.archived_by ? ' · by ' + escHtml(s.archived_by) : '') +
+        (s.archived_at ? ' · ' + formatDateTime(s.archived_at) : '') +
+      '</div>' : '') +
     '</div>';
   }).join('');
 
@@ -1047,10 +1047,11 @@ async function openSubmissionPanel(submissionId, opts = {}) {
       })() : '') +
 
       '<div>' +
-        '<div style="display:flex;align-items:center;margin-bottom:var(--sp-3);">' +
-          '<div style="font-size:0.8rem;font-weight:600;color:var(--txt-secondary);text-transform:uppercase;letter-spacing:0.04em;">Samples in this Submission</div>' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:var(--sp-2);">' +
+          '<div style="font-size:0.78rem;font-weight:700;color:var(--txt-secondary);text-transform:uppercase;letter-spacing:0.04em;">Samples in this Submission</div>' +
+          (test && test.requires_elements !== false ? '<span style="font-size:0.68rem;font-weight:600;color:var(--txt-muted);">Analytes in ppm</span>' : '') +
         '</div>' +
-        '<div id="submission-samples-list">' +
+        '<div id="submission-samples-list" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:8px;align-items:stretch;">' +
           sampleRows +
         '</div>' +
       '</div>' +
