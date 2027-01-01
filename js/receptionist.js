@@ -434,13 +434,25 @@ function toggleBulkElement(symbol) {
 }
 
 // ── Paginated Pending Samples Table ────────────────────────────
+function _getDefaultSubmissionDate() {
+  return typeof localDateISO === 'function' ? localDateISO() : new Date().toISOString().slice(0, 10);
+}
+
 function buildPreviewId(rowNum) {
   const labId = document.getElementById('submission-lab').value;
   const lab = getLab(labId);
   const labCode = lab ? deriveLabCode(lab) : 'XXX';
-  const subId = DB.systemState.nextSubmissionId;
-  const dateStr = (document.getElementById('submission-date').value || new Date().toISOString().slice(0, 10)).slice(2, 4).replace('-', '');
-  return dateStr + '-' + labCode + '-' + subId + '-' + String(rowNum).padStart(3, '0');
+  const counter = typeof getEffectiveSubmissionCounter === 'function'
+    ? getEffectiveSubmissionCounter(DB.systemState)
+    : { nextSeq: DB.systemState.nextSubmissionId };
+  const dateInput = document.getElementById('submission-date').value || _getDefaultSubmissionDate();
+  if (typeof generateSampleIDs === 'function') {
+    const [preview] = generateSampleIDs(labCode, counter.nextSeq, 1, dateInput);
+    return preview.fullId.slice(0, -3) + String(rowNum).padStart(3, '0');
+  }
+  const yy = dateInput.slice(2, 4);
+  const mm = dateInput.slice(5, 7);
+  return yy + '-' + mm + '-' + labCode + '-' + String(counter.nextSeq).padStart(4, '0') + '-' + String(rowNum).padStart(3, '0');
 }
 
 function renderPendingTable() {
@@ -874,19 +886,20 @@ async function handleSubmissionSubmit(e) {
 
   const lab = getLab(labId);
   const labCode = deriveLabCode(lab || 'LAB');
-  const currentSubId = DB.systemState.nextSubmissionId;
 
   const submitBtn = e.target.querySelector('[type=submit]');
   if (submitBtn) { submitBtn.disabled = true; submitBtn.innerHTML = '<span class="spinner"></span> Submitting…'; }
 
   try {
-    const idMappings = generateSampleIDs(labCode, currentSubId, pendingSamples.length, dateVal);
-
+    // Allocate the authoritative year-scoped submissionId FIRST so sample IDs
+    // always match the submission (including across a Jan 1 year rollover).
     const newSubmission = await createSubmission({
       date: dateVal,
       labCode: labCode,
       sampleCount: pendingSamples.length,
     });
+
+    const idMappings = generateSampleIDs(labCode, newSubmission.submissionId, pendingSamples.length, dateVal);
 
     const sampleInputs = pendingSamples.map((ps, index) => {
       const idInfo = idMappings[index];
@@ -958,7 +971,7 @@ function resetForm() {
   document.getElementById('customer-note').value = '';
   document.getElementById('customer-cnic').value = '';
   document.getElementById('sample-location').value = '';
-  document.getElementById('submission-date').value = new Date().toISOString().slice(0, 10);
+  document.getElementById('submission-date').value = _getDefaultSubmissionDate();
 
   currentPage = 1;
   renderSamplesTable();
@@ -1005,7 +1018,7 @@ function wireReceptionistEvents() {
   // Submission date default
   const subDate = document.getElementById('submission-date');
   if (subDate) {
-    subDate.value = new Date().toISOString().slice(0, 10);
+    subDate.value = _getDefaultSubmissionDate();
   }
 
   // Default count to 1

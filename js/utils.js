@@ -514,19 +514,74 @@ function normalizeElementSymbol(symbol) {
 
 // ── New Data Structure: Submission/Sample ID Generator ─────────
 /**
+ * Return YYYY-MM-DD in the browser's LOCAL timezone (avoids UTC day/year shift
+ * caused by `new Date().toISOString().slice(0, 10)` around midnight).
+ * @param {Date} [date]
+ * @returns {string}
+ */
+function localDateISO(date = new Date()) {
+  const d = date instanceof Date && !isNaN(date) ? date : new Date();
+  return `${d.getFullYear()}-${zeroPad(d.getMonth() + 1, 2)}-${zeroPad(d.getDate(), 2)}`;
+}
+
+/**
+ * Parse year and 1-indexed month from a date string without timezone shifting.
+ * Handles "YYYY-MM-DD" strings literally; falls back to local date otherwise.
+ * @param {string} [dateString]
+ * @returns {{year: number, month: number}}
+ */
+function parseDateParts(dateString) {
+  if (typeof dateString === 'string') {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateString.trim());
+    if (m) {
+      return { year: parseInt(m[1], 10), month: parseInt(m[2], 10) };
+    }
+  }
+  const dateObj = dateString ? new Date(dateString) : new Date();
+  const valid = !isNaN(dateObj) ? dateObj : new Date();
+  return { year: valid.getFullYear(), month: valid.getMonth() + 1 };
+}
+
+/**
+ * Extract the trailing numeric sequence from a submissionId.
+ * Supports both year-prefixed ("27-1006" -> 1006) and legacy ("1006" -> 1006).
+ * @param {number|string} submissionId
+ * @returns {number}
+ */
+function extractSubmissionSequence(submissionId) {
+  if (typeof submissionId === 'number') return submissionId;
+  const parts = String(submissionId || '').trim().split('-');
+  const num = parseInt(parts[parts.length - 1], 10);
+  return isNaN(num) ? 0 : num;
+}
+
+/**
+ * Format a year-scoped submissionId ("YY-NNNN", e.g. "27-1006") so counters
+ * that reset to 1001 each year never collide with previous years' rows.
+ * @param {number} year - 4-digit year (e.g. 2027)
+ * @param {number|string} seq - numeric sequence (e.g. 1006)
+ * @returns {string}
+ */
+function formatSubmissionId(year, seq) {
+  const yy = zeroPad(Number(year) % 100, 2);
+  const num = zeroPad(extractSubmissionSequence(seq), 4);
+  return `${yy}-${num}`;
+}
+
+/**
  * Generate structured sample IDs in format: YY-MM-LAB-SUBID-SEQ
  * @param {string} labCode - 3-char lab code (e.g. "HEM", "MIC")
- * @param {number|string} submissionId - numeric submission ID
+ * @param {number|string} submissionId - year-prefixed ("27-1006") or numeric submission ID
  * @param {number} totalSamples - how many samples to generate
- * @param {string} [dateString] - optional date string
+ * @param {string} [dateString] - optional date string ("YYYY-MM-DD")
  * @returns {Array<{fullId: string, sampleNumber: string}>}
  */
 function generateSampleIDs(labCode, submissionId, totalSamples, dateString) {
-  const dateObj = dateString ? new Date(dateString) : new Date();
-  const yy = zeroPad(dateObj.getFullYear() % 100, 2);
-  const mm = zeroPad(dateObj.getMonth() + 1, 2);
+  const { year, month } = parseDateParts(dateString);
+  const yy = zeroPad(year % 100, 2);
+  const mm = zeroPad(month, 2);
   const lab = labCode.toUpperCase().substring(0, 3);
-  const sub = zeroPad(Number(submissionId), 4);
+  const sub = zeroPad(extractSubmissionSequence(submissionId), 4);
 
   const generatedIds = [];
   for (let i = 1; i <= totalSamples; i++) {

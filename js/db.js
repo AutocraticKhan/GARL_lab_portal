@@ -505,18 +505,54 @@ async function deleteTest(id) {
 }
 
 /* Submissions */
-async function createSubmission(data) {
-  // Year-aware reset: if the year has changed, reset submission counter
-  const currentYear = new Date().getFullYear();
-  if (DB.systemState.submissionYear !== currentYear) {
-    DB.systemState.nextSubmissionId = 1001;
-    DB.systemState.submissionYear = currentYear;
-    // Persist the updated year to Supabase
-    await supabaseUpsert('system_state', { key: 'submissionYear', value: String(currentYear) }, 'key');
+/**
+ * Compute the effective submission year and next sequence number, rolling
+ * over to 1001 only when the calendar year moves forward (never backwards).
+ */
+function getEffectiveSubmissionCounter(state = DB.systemState, nowDate = new Date()) {
+  const currentYear = nowDate.getFullYear();
+  const storedYear = state && state.submissionYear ? parseInt(state.submissionYear, 10) : null;
+  const storedNext = state && state.nextSubmissionId ? parseInt(state.nextSubmissionId, 10) : 1001;
+  if (!storedYear || currentYear > storedYear) {
+    return { year: currentYear, nextSeq: 1001, didRollover: true };
   }
-  const subId = DB.systemState.nextSubmissionId;
+  return { year: storedYear, nextSeq: storedNext || 1001, didRollover: false };
+}
+
+async function createSubmission(data) {
+  // Refresh counter state from Supabase so stale tabs or multiple receptionists
+  // do not reuse an outdated year or sequence number.
+  if (typeof supabaseFetchByIn === 'function') {
+    try {
+      const stateRows = await supabaseFetchByIn('system_state', 'key', ['nextSubmissionId', 'submissionYear']);
+      if (stateRows && stateRows.length > 0) {
+        const stateMap = {};
+        stateRows.forEach(s => { stateMap[s.key] = s.value; });
+        if (stateMap.nextSubmissionId) {
+          DB.systemState.nextSubmissionId = parseInt(stateMap.nextSubmissionId, 10) || 1001;
+        }
+        if (stateMap.submissionYear) {
+          DB.systemState.submissionYear = parseInt(stateMap.submissionYear, 10) || null;
+        }
+      }
+    } catch (err) {
+      console.warn('[DB] Could not refresh submission counter before submit, using cached state:', err.message);
+    }
+  }
+
+  const { year, nextSeq, didRollover } = getEffectiveSubmissionCounter(DB.systemState);
+  if (didRollover) {
+    DB.systemState.nextSubmissionId = nextSeq;
+    DB.systemState.submissionYear = year;
+  }
+
+  const subId = nextSeq;
+  const formattedSubId = typeof formatSubmissionId === 'function'
+    ? formatSubmissionId(year, subId)
+    : `${String(year % 100).padStart(2, '0')}-${String(subId).padStart(4, '0')}`;
+
   const submission = {
-    submissionId: String(subId),
+    submissionId: formattedSubId,
     date: data.date,
     labCode: data.labCode,
     sampleCount: data.sampleCount || 0,
@@ -526,8 +562,13 @@ async function createSubmission(data) {
   if (!ok) throw new Error('Failed to create submission in database');
   DB.submissions.push(submission);
   DB.systemState.nextSubmissionId = subId + 1;
-  // Update system state in Supabase
-  await supabaseUpsert('system_state', { key: 'nextSubmissionId', value: String(DB.systemState.nextSubmissionId) }, 'key');
+
+  // Persist updated counter (and year when rolling over) in one upsert
+  const stateUpdates = [{ key: 'nextSubmissionId', value: String(DB.systemState.nextSubmissionId) }];
+  if (didRollover) {
+    stateUpdates.push({ key: 'submissionYear', value: String(year) });
+  }
+  await supabaseUpsert('system_state', stateUpdates, 'key');
   return submission;
 }
 
